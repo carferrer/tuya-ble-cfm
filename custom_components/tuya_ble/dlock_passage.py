@@ -13,6 +13,7 @@ from .tuya_ble import TuyaBLEDataPointType
 from .tuya_ble.fd50_commands import CONNECT_SETTLE_SECONDS, command_lock, write_dp
 
 CONFIRM_TIMEOUT = 15
+MODE_SETTLE_SECONDS = 1.5
 
 
 class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
@@ -73,12 +74,16 @@ class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
             try:
                 with UnlockAttempt(self._device) as attempt:
                     attempt.activate()
+                    # DP33 can report before the lock finishes applying its settings.
+                    # Keep this unit's command lock while allowing that work to settle.
+                    attempt.phase("settling_passage_mode")
+                    await asyncio.sleep(MODE_SETTLE_SECONDS)
                     await async_open_locked(self._device, seed, attempt)
             except asyncio.CancelledError:
                 raise
             except HomeAssistantError as err:
                 raise HomeAssistantError(
-                    f"Paso libre está {mode_label}, pero la apertura no se ha completado: "
+                    f"Paso libre está {mode_label}, pero no se confirmó la apertura: "
                     + str(err)
                 ) from None
             except Exception:

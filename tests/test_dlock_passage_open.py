@@ -15,6 +15,12 @@ from test_dlock_controls import CONTROLS, local_unlock_entity, reply_to
 from test_dlock_passage import MODULE, entity_for, report
 
 
+@pytest.fixture(autouse=True)
+def skip_wall_clock_pauses():
+    with patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock):
+        yield
+
+
 def passage_for(tmp_path, unit=1):
     opening, _, callbacks, unsubscribe = local_unlock_entity(
         tmp_path, unit, seed=f"{unit:04x}6162636465666768{unit:02x}",
@@ -34,6 +40,14 @@ def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit, desi
         listener = MagicMock()
         device._dlock_open_listeners = [listener]
         mode_sent = asyncio.Event()
+        settling = asyncio.Event()
+        release_settle = asyncio.Event()
+        async def settle(seconds):
+            assert seconds == 1.5
+            assert entity.is_on is desired
+            assert device._dlock_command_lock.locked()
+            settling.set()
+            await release_settle.wait()
         async def send_mode(*args):
             mode_sent.set()  # Transport ACK alone must not open.
         async def send_open(dev, dp, kind, command):
@@ -47,12 +61,19 @@ def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit, desi
             patch(f"{MODULE}.write_dp", AsyncMock(side_effect=send_mode)) as mode,
             patch(f"{CONTROLS}.write_dp", AsyncMock(side_effect=send_open)) as opening,
             patch(f"{CONTROLS}.time.time", return_value=1_800_000_000),
+            patch(f"{MODULE}.asyncio.sleep", AsyncMock(side_effect=settle)) as pause,
         ):
             task = asyncio.create_task(entity.async_turn_on() if desired else entity.async_turn_off())
             await mode_sent.wait()
             opening.assert_not_awaited()
+            pause.assert_not_awaited()
             report(entity, not desired)
+            await asyncio.wait_for(settling.wait(), 1)
+            opening.assert_not_awaited()
+            assert device._dlock_dp71_attempts[0]["phase"] == "settling_passage_mode"
+            release_settle.set()
             await asyncio.wait_for(task, 1)
+        pause.assert_awaited_once_with(1.5)
         mode.assert_awaited_once_with(device, 33, DP.DT_BOOL, bytes((int(not desired),)))
         opening.assert_awaited_once()
         listener.assert_called_once()
@@ -201,7 +222,7 @@ def test_seed_is_bound_to_each_entry_and_not_a_model_default(tmp_path):
 
 @pytest.mark.parametrize("connected", [False, True])
 @pytest.mark.parametrize("desired", [False, True])
-def test_passage_waits_once_after_connection_before_dp33_and_dp71(tmp_path, connected, desired):
+def test_passage_waits_after_connection_and_again_after_confirmed_mode(tmp_path, connected, desired):
     entity, callbacks, _ = passage_for(tmp_path)
     device = entity._device
     device.connected = connected
@@ -227,7 +248,28 @@ def test_passage_waits_once_after_connection_before_dp33_and_dp71(tmp_path, conn
         patch.object(fd50_commands.asyncio, "sleep", AsyncMock(side_effect=settle)) as pause,
     ):
         asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
-    assert order == ([33, 71] if connected else ["connect", "settle", 33, 71])
-    assert pause.await_count == int(not connected)
+    assert order == ([33, "settle", 71] if connected else ["connect", "settle", 33, "settle", 71])
+    assert pause.await_count == 1 + int(not connected)
     assert device.reconnect.await_count == int(not connected)
     assert device._dlock_dp71_last_result["status"] == "confirmed"
+
+
+@pytest.mark.parametrize("desired", [False, True])
+def test_cancel_during_mode_settling_keeps_mode_without_opening(tmp_path, desired):
+    entity, _, _ = passage_for(tmp_path)
+    async def mode(*args):
+        report(entity, not desired)
+    with (
+        patch(f"{MODULE}.write_dp", AsyncMock(side_effect=mode)) as send_mode,
+        patch(f"{MODULE}.asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)),
+        patch(f"{CONTROLS}.write_dp", new_callable=AsyncMock) as opening,
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
+    send_mode.assert_awaited_once()
+    opening.assert_not_awaited()
+    assert entity.is_on is desired
+    assert not entity._device._dlock_command_lock.locked()
+    attempt = entity._device._dlock_dp71_attempts[0]
+    assert attempt["status"] == "cancelled"
+    assert attempt["phase"] == "settling_passage_mode"

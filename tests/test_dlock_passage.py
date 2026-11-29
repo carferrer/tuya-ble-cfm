@@ -17,6 +17,12 @@ from custom_components.tuya_ble.tuya_ble.const import TuyaBLECode, TuyaBLEDataPo
 MODULE = "custom_components.tuya_ble.dlock_passage"
 
 
+@pytest.fixture(autouse=True)
+def skip_wall_clock_pauses():
+    with patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock):
+        yield
+
+
 def entity_for(product="99gv5nmz"):
     entity = DLOCKPassageModeSwitch.__new__(DLOCKPassageModeSwitch)
     entity._device = SimpleNamespace(product_id=product, connected=True,
@@ -133,7 +139,7 @@ def test_connect_settle_then_send_without_status_query(desired):
         patch(f"{MODULE}.async_open_locked", new_callable=AsyncMock),
     ):
         asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
-    assert order == ["connect", "settle", "send"]
+    assert order == ["connect", "settle", "send", "settle"]
 
 
 @pytest.mark.parametrize("error", [RuntimeError("secret bytes"), asyncio.CancelledError()])
