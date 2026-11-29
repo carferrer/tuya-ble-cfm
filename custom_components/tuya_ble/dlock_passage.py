@@ -34,9 +34,9 @@ class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
         if self._device.product_id != "99gv5nmz":
             raise HomeAssistantError("Control exclusivo de DLOCK-X1")
         async with command_lock(self._device):
-            # Validate before connecting or changing DP33. Turning auto-lock
-            # back on remains possible without an opening seed.
-            seed = configured_unlock_seed(self._device, self._config_entry) if desired else None
+            # Both directions need one opening cycle after the confirmed DP33.
+            # Validate this unit before connecting or changing its mode.
+            seed = configured_unlock_seed(self._device, self._config_entry)
             if not self._device.connected:
                 await self._device.reconnect()
                 if not self._device.connected:
@@ -69,20 +69,20 @@ class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
                     confirmation.cancel()
                 self._confirmation = None
                 self._desired_state = None
-            if desired:
-                try:
-                    with UnlockAttempt(self._device) as attempt:
-                        attempt.activate()
-                        await async_open_locked(self._device, seed, attempt)
-                except asyncio.CancelledError:
-                    raise
-                except HomeAssistantError as err:
-                    raise HomeAssistantError(
-                        "Paso libre está activado, pero la apertura no se ha completado: "
-                        + str(err)
-                    ) from None
-                except Exception:
-                    raise HomeAssistantError(
-                        "Paso libre está activado, pero falló la apertura. Comprueba "
-                        "físicamente la cerradura antes de repetir; no se ha reintentado"
-                    ) from None
+            mode_label = "activado" if desired else "desactivado"
+            try:
+                with UnlockAttempt(self._device) as attempt:
+                    attempt.activate()
+                    await async_open_locked(self._device, seed, attempt)
+            except asyncio.CancelledError:
+                raise
+            except HomeAssistantError as err:
+                raise HomeAssistantError(
+                    f"Paso libre está {mode_label}, pero la apertura no se ha completado: "
+                    + str(err)
+                ) from None
+            except Exception:
+                raise HomeAssistantError(
+                    f"Paso libre está {mode_label}, pero falló la apertura. Comprueba "
+                    "físicamente la cerradura antes de repetir; no se ha reintentado"
+                ) from None

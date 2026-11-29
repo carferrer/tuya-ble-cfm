@@ -52,7 +52,7 @@ def test_single_inverted_v4_dp33_and_real_confirmation(desired):
     assert entity._confirmation is None
     assert entity._desired_state is None
     assert not entity._device._dlock_command_lock.locked()
-    assert opening.await_count == int(desired)
+    opening.assert_awaited_once()
 
 
 @pytest.mark.parametrize("value", [False, True])

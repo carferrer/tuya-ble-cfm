@@ -1,4 +1,4 @@
-"""DLOCK passage activation opens once after confirmation, with per-unit seeds."""
+"""DLOCK passage changes open once after confirmation, with per-unit seeds."""
 
 import asyncio
 from types import SimpleNamespace
@@ -26,7 +26,8 @@ def passage_for(tmp_path, unit=1):
 
 
 @pytest.mark.parametrize("unit", [1, 2, 3])
-def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit):
+@pytest.mark.parametrize("desired", [False, True])
+def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit, desired):
     async def run():
         entity, callbacks, unsubscribe = passage_for(tmp_path, unit)
         device = entity._device
@@ -37,7 +38,7 @@ def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit):
             mode_sent.set()  # Transport ACK alone must not open.
         async def send_open(dev, dp, kind, command):
             assert dev is device and dp == 71 and kind == DP.DT_RAW
-            assert entity.is_on is True
+            assert entity.is_on is desired
             assert device._dlock_command_lock.locked()
             seed = bytes.fromhex(entity._config_entry.options[CONF_DLOCK_SEED]["seed"])
             assert command == build_command(seed, 1_800_000_000)
@@ -47,12 +48,12 @@ def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit):
             patch(f"{CONTROLS}.write_dp", AsyncMock(side_effect=send_open)) as opening,
             patch(f"{CONTROLS}.time.time", return_value=1_800_000_000),
         ):
-            task = asyncio.create_task(entity.async_turn_on())
+            task = asyncio.create_task(entity.async_turn_on() if desired else entity.async_turn_off())
             await mode_sent.wait()
             opening.assert_not_awaited()
-            report(entity, False)
+            report(entity, not desired)
             await asyncio.wait_for(task, 1)
-        mode.assert_awaited_once_with(device, 33, DP.DT_BOOL, b"\x00")
+        mode.assert_awaited_once_with(device, 33, DP.DT_BOOL, bytes((int(not desired),)))
         opening.assert_awaited_once()
         listener.assert_called_once()
         unsubscribe.assert_called_once()
@@ -64,7 +65,8 @@ def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit):
 
 
 @pytest.mark.parametrize("problem", ["missing", "malformed", "other_unit"])
-def test_invalid_seed_does_not_connect_or_change_mode(tmp_path, problem):
+@pytest.mark.parametrize("desired", [False, True])
+def test_invalid_seed_does_not_connect_or_change_mode(tmp_path, problem, desired):
     entity, _, _ = passage_for(tmp_path)
     options = entity._config_entry.options
     if problem == "missing":
@@ -79,29 +81,31 @@ def test_invalid_seed_does_not_connect_or_change_mode(tmp_path, problem):
         patch(f"{CONTROLS}.write_dp", new_callable=AsyncMock) as opening,
     ):
         with pytest.raises(HomeAssistantError, match="seed"):
-            asyncio.run(entity.async_turn_on())
+            asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
     mode.assert_not_awaited()
     opening.assert_not_awaited()
     entity._device.reconnect.assert_not_awaited()
 
 
-def test_deactivation_needs_no_seed_and_never_opens(tmp_path):
+def test_deactivation_without_seed_preserves_mode_and_sends_nothing(tmp_path):
     entity, _, _ = passage_for(tmp_path)
+    entity._attr_is_on = True
     entity._config_entry.options.clear()
-    async def confirm(*args):
-        report(entity, True)
     with (
-        patch(f"{MODULE}.write_dp", AsyncMock(side_effect=confirm)) as mode,
+        patch(f"{MODULE}.write_dp", new_callable=AsyncMock) as mode,
         patch(f"{CONTROLS}.write_dp", new_callable=AsyncMock) as opening,
     ):
-        asyncio.run(entity.async_turn_off())
-    mode.assert_awaited_once_with(entity._device, 33, DP.DT_BOOL, b"\x01")
+        with pytest.raises(HomeAssistantError, match="seed"):
+            asyncio.run(entity.async_turn_off())
+    mode.assert_not_awaited()
     opening.assert_not_awaited()
-    assert entity.is_on is False
+    assert entity.is_on is True
+
 
 
 @pytest.mark.parametrize("problem", ["timeout", "transport", "cancel"])
-def test_dp33_failure_never_opens(tmp_path, problem):
+@pytest.mark.parametrize("desired", [False, True])
+def test_dp33_failure_never_opens(tmp_path, problem, desired):
     entity, _, _ = passage_for(tmp_path)
     error = {"timeout": None, "transport": RuntimeError("private-value"),
              "cancel": asyncio.CancelledError()}[problem]
@@ -111,7 +115,7 @@ def test_dp33_failure_never_opens(tmp_path, problem):
         patch(f"{CONTROLS}.write_dp", new_callable=AsyncMock) as opening,
     ):
         with pytest.raises((HomeAssistantError, asyncio.CancelledError)) as caught:
-            asyncio.run(entity.async_turn_on())
+            asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
     assert "private-value" not in str(caught.value)
     mode.assert_awaited_once()
     opening.assert_not_awaited()
@@ -119,10 +123,11 @@ def test_dp33_failure_never_opens(tmp_path, problem):
 
 
 @pytest.mark.parametrize("problem", ["timeout", "reject", "transport", "cancel"])
-def test_dp71_failure_keeps_confirmed_passage_and_does_not_retry(tmp_path, problem):
+@pytest.mark.parametrize("desired", [False, True])
+def test_dp71_failure_keeps_confirmed_passage_and_does_not_retry(tmp_path, problem, desired):
     entity, callbacks, unsubscribe = passage_for(tmp_path)
     async def mode(*args):
-        report(entity, False)
+        report(entity, not desired)
     async def opening(dev, dp, kind, command):
         if problem == "reject":
             callbacks[0]([SimpleNamespace(id=71, type=DP.DT_RAW, value=reply_to(command, 1))])
@@ -136,13 +141,13 @@ def test_dp71_failure_keeps_confirmed_passage_and_does_not_retry(tmp_path, probl
         patch(f"{CONTROLS}.UNLOCK_TIMEOUT", 0.001),
     ):
         with pytest.raises((HomeAssistantError, asyncio.CancelledError)) as caught:
-            asyncio.run(entity.async_turn_on())
+            asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
     if problem != "cancel":
-        assert "Paso libre está activado" in str(caught.value)
+        assert ("Paso libre está activado" if desired else "Paso libre está desactivado") in str(caught.value)
     assert "private-value" not in str(caught.value)
     send_mode.assert_awaited_once()
     send_open.assert_awaited_once()
-    assert entity.is_on is True
+    assert entity.is_on is desired
     assert entity._confirmation is None
     unsubscribe.assert_called_once()
     assert not entity._device._dlock_command_lock.locked()
@@ -195,7 +200,8 @@ def test_seed_is_bound_to_each_entry_and_not_a_model_default(tmp_path):
 
 
 @pytest.mark.parametrize("connected", [False, True])
-def test_passage_waits_once_after_connection_before_dp33_and_dp71(tmp_path, connected):
+@pytest.mark.parametrize("desired", [False, True])
+def test_passage_waits_once_after_connection_before_dp33_and_dp71(tmp_path, connected, desired):
     entity, callbacks, _ = passage_for(tmp_path)
     device = entity._device
     device.connected = connected
@@ -210,7 +216,7 @@ def test_passage_waits_once_after_connection_before_dp33_and_dp71(tmp_path, conn
         dp_id = payload[5]
         order.append(dp_id)
         if dp_id == 33:
-            report(entity, False)
+            report(entity, not desired)
         elif dp_id == 71:
             callbacks[0]([SimpleNamespace(id=71, type=DP.DT_RAW, value=reply_to(payload[9:]))])
         else:
@@ -220,7 +226,7 @@ def test_passage_waits_once_after_connection_before_dp33_and_dp71(tmp_path, conn
         patch.object(fd50_commands, "send_packet", AsyncMock(side_effect=send)),
         patch.object(fd50_commands.asyncio, "sleep", AsyncMock(side_effect=settle)) as pause,
     ):
-        asyncio.run(entity.async_turn_on())
+        asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
     assert order == ([33, 71] if connected else ["connect", "settle", 33, 71])
     assert pause.await_count == int(not connected)
     assert device.reconnect.await_count == int(not connected)
