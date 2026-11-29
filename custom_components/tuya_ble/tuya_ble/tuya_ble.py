@@ -56,6 +56,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 BLEAK_EXCEPTIONS = (*BLEAK_RETRY_EXCEPTIONS, OSError)
+CANCEL_CONNECTION_CLEANUP_TIMEOUT = 5
 
 @dataclass
 class TuyaBLEEntityDescription:
@@ -753,6 +754,8 @@ class TuyaBLEDevice:
                         use_services_cache=True,
                         ble_device_callback=lambda: self._ble_device,
                     )
+                except asyncio.CancelledError:
+                    raise
                 except BleakNotFoundError:
                     _LOGGER.debug(
                         "%s: device not found, not in range, or poor RSSI: %s",
@@ -779,6 +782,9 @@ class TuyaBLEDevice:
                         await self._client.start_notify(
                             CHARACTERISTIC_NOTIFY, self._notification_handler
                         )
+                    except asyncio.CancelledError:
+                        await self._close_cancelled_connection(client)
+                        raise
                     except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
                         self._client = None
                         _LOGGER.debug("%s: starting notifications failed",
@@ -803,6 +809,9 @@ class TuyaBLEDevice:
                                 self.address,
                             )
                             continue
+                    except asyncio.CancelledError:
+                        await self._close_cancelled_connection(client)
+                        raise
                     except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
                         self._client = None
                         _LOGGER.debug("%s: Sending device info request failed",
@@ -826,6 +835,9 @@ class TuyaBLEDevice:
                                 self.address,
                             )
                             continue
+                    except asyncio.CancelledError:
+                        await self._close_cancelled_connection(client)
+                        raise
                     except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
                         self._client = None
                         _LOGGER.debug("%s: Sending pairing request failed",
@@ -848,6 +860,23 @@ class TuyaBLEDevice:
                 _LOGGER.error("%s: Not connected", self.address)
         else:
             _LOGGER.error("%s: No client device", self.address)
+
+    async def _close_cancelled_connection(self, client) -> None:
+        """Release an unfinished handshake while still holding _connect_lock."""
+        self._client = None
+        self._is_paired = False
+        expected_disconnect = self._expected_disconnect
+        self._expected_disconnect = True
+        try:
+            async with asyncio.timeout(CANCEL_CONNECTION_CLEANUP_TIMEOUT):
+                await client.disconnect()
+        except Exception as err:
+            _LOGGER.debug(
+                "%s: Cancelled connection cleanup failed (%s)",
+                self.address, type(err).__name__,
+            )
+        finally:
+            self._expected_disconnect = expected_disconnect
 
     async def _reconnect(self) -> None:
         """Attempt a reconnect"""
@@ -1042,22 +1071,25 @@ class TuyaBLEDevice:
                 seq_num,
                 code.name,
             )
-        packets: list[bytes] = self._build_packets(
-            seq_num, code, data, response_to)
-        await self._int_send_packet_while_connected(packets)
-        if future:
-            try:
-                await asyncio.wait_for(future, RESPONSE_WAIT_TIMEOUT)
-            except asyncio.TimeoutError:
-                _LOGGER.error(
-                    "%s: timeout receiving response, RSSI: %s",
-                    self.address,
-                    self.rssi,
-                )
-                result = False
+        try:
+            packets: list[bytes] = self._build_packets(
+                seq_num, code, data, response_to)
+            await self._int_send_packet_while_connected(packets)
+            if future:
+                try:
+                    await asyncio.wait_for(future, RESPONSE_WAIT_TIMEOUT)
+                except asyncio.TimeoutError:
+                    _LOGGER.error(
+                        "%s: timeout receiving response, RSSI: %s",
+                        self.address,
+                        self.rssi,
+                    )
+                    result = False
+            return result
+        finally:
             self._input_expected_responses.pop(seq_num, None)
-
-        return result
+            if future is not None and not future.done():
+                future.cancel()
 
     async def _int_send_packet_while_connected(
         self,
@@ -1141,6 +1173,9 @@ class TuyaBLEDevice:
                         packet,
                         False,
                     )
+                except asyncio.CancelledError:
+                    # Cancellation is not a BLE failure: do not schedule resend.
+                    raise
                 except:
                     _LOGGER.error(
                         "%s: Error during sending packet",

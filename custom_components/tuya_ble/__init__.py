@@ -32,6 +32,7 @@ from .devices import (
 from .lock_power_saver import enable_lock_power_saver
 from .lock_state import TuyaBLELockState
 from .la_t01_session import LA_T01OfflineSession
+from .initial_update import async_cancel_initial_update, async_initial_update
 
 PLATFORMS: list[Platform] = [
     Platform.BUTTON,
@@ -164,9 +165,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         offline_session = LA_T01OfflineSession(hass, entry.entry_id, device)
         device._cfm_dp71_session = offline_session
         await offline_session.async_load()
-
-    # Keep the initial update behaviour of the hardware-tested implementation.
-    hass.add_job(device.update())
 
     device._cfm_advertisement_history = []
     device._cfm_advertisement_events = []
@@ -492,10 +490,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _async_stop(event: Event) -> None:
         """Close the connection."""
+        await async_cancel_initial_update(device)
         await device.stop()
 
     entry.async_on_unload(
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_stop)
+    )
+    # Same status query, after entities/listeners exist. It must not hold up HA
+    # startup, and the entry owns its cancellation on unload/shutdown.
+    device._cfm_initial_update_task = entry.async_create_background_task(
+        hass, async_initial_update(device),
+        f"Tuya BLE initial update {entry.entry_id}", eager_start=False,
     )
     return True
 
@@ -514,6 +519,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry, _platforms_for_device(data.device)
     ):
         hass.data[DOMAIN].pop(entry.entry_id)
+        await async_cancel_initial_update(data.device)
         await data.device.stop()
 
     return unload_ok

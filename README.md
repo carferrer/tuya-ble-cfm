@@ -89,6 +89,16 @@ Los datos privados se mantienen fuera de GitHub. Los valores DP70/71 siguen ocul
 - El estado `lock` combina informes y estimaciones: DP47 no cambia en todas las aperturas. No hay una orden de cierre independiente verificada; la desactivación de paso libre usa un ciclo de apertura con cierre automático.
 - La prueba de paso libre no certifica que nunca falle una primera apertura independiente desde desconexión. Ante un nuevo fallo, comprobar el efecto físico y descargar el diagnóstico antes de reiniciar; no hay reintento automático.
 
+## Actualización inicial sin bloquear el arranque
+
+Al cargar cada entrada, Tuya BLE conserva la consulta inicial de estado por Bluetooth, pero la programa como tarea de fondo vinculada a esa entrada, después de crear las entidades y sus escuchas. Home Assistant no espera a que termine para completar su arranque.
+
+La consulta tiene un límite de **60 segundos**. Si vence, se cancela; una conexión incompleta puede necesitar hasta **5 segundos adicionales de limpieza**. Si falla, se registra un aviso breve con la dirección y el tipo de error, sin contenido de órdenes, claves ni una excepción de tarea sin gestionar. No se añade un reintento de arranque; las políticas normales de conexión y la actualización manual siguen disponibles.
+
+Al descargar la entrada o detener HA se cancela y espera la tarea inicial antes de cerrar el dispositivo. Las rutas antiguas respetan la cancelación, liberan los acuses pendientes y no la convierten en un fallo que programe un reenvío. Una sesión ya autenticada no se desconecta únicamente por cancelar la espera de respuesta de una consulta.
+
+Este cambio no modifica las órdenes ni las secuencias de apertura, los tiempos de paso libre, DP69, los eventos, los identificadores o las políticas periódicas de las cerraduras. No cambia otras integraciones. Queda pendiente comprobar tras instalar que el arranque ya no muestra tareas iniciales `TuyaBLEDevice.update()` retenidas ni excepciones sin gestionar por un fallo de conexión.
+
 ## Cerraduras compatibles
 
 | Product ID | Modelo / categoría | Funciones básicas | Eventos Access / Alarm events y recuperación DP69 |
