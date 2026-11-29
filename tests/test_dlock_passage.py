@@ -112,7 +112,8 @@ def test_restores_only_saved_report_not_transport_cache(value):
     assert entity.is_on is (None if value is None else not value)
 
 
-def test_connect_settle_then_send_without_status_query():
+@pytest.mark.parametrize("desired", [False, True])
+def test_connect_settle_then_send_without_status_query(desired):
     entity = entity_for()
     entity._device.connected = False
     order = []
@@ -120,18 +121,18 @@ def test_connect_settle_then_send_without_status_query():
         order.append("connect")
         entity._device.connected = True
     async def settle(delay):
-        assert delay == 0.5
+        assert delay == 1.5
         order.append("settle")
     async def send(*args):
         order.append("send")
-        report(entity, False)
+        report(entity, not desired)
     entity._device.reconnect.side_effect = connect
     with (
         patch(f"{MODULE}.asyncio.sleep", side_effect=settle),
         patch(f"{MODULE}.write_dp", AsyncMock(side_effect=send)),
         patch(f"{MODULE}.async_open_locked", new_callable=AsyncMock),
     ):
-        asyncio.run(entity.async_turn_on())
+        asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
     assert order == ["connect", "settle", "send"]
 
 

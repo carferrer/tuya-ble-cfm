@@ -18,7 +18,7 @@ from .dlock_unlock import (
 )
 from .select import TuyaBLELASelect, TuyaBLESelectMapping
 from .tuya_ble import TuyaBLEDataPointType
-from .tuya_ble.fd50_commands import command_lock, write_dp
+from .tuya_ble.fd50_commands import CONNECT_SETTLE_SECONDS, command_lock, write_dp
 
 VOLUME_TIMEOUT = 10
 UNLOCK_TIMEOUT = 15
@@ -126,7 +126,7 @@ async def async_open_locked(device, seed, attempt):
         if not device.connected:
             raise HomeAssistantError("No se pudo conectar con DLOCK-X1")
         attempt.phase("settling")
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(CONNECT_SETTLE_SECONDS)
     attempt.phase("building_command")
     command = build_command(seed, int(time.time()))
     client = device._client

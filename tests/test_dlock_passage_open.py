@@ -9,6 +9,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.tuya_ble.dlock_controls import DLOCKUnlockTestButton
 from custom_components.tuya_ble.dlock_unlock import CONF_DLOCK_SEED, build_command, seed_record
+from custom_components.tuya_ble.tuya_ble import fd50_commands
 from custom_components.tuya_ble.tuya_ble.const import TuyaBLEDataPointType as DP
 from test_dlock_controls import CONTROLS, local_unlock_entity, reply_to
 from test_dlock_passage import MODULE, entity_for, report
@@ -191,3 +192,36 @@ def test_seed_is_bound_to_each_entry_and_not_a_model_default(tmp_path):
         with pytest.raises(HomeAssistantError, match="seed"):
             asyncio.run(first.async_turn_on())
     mode.assert_not_awaited()
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_passage_waits_once_after_connection_before_dp33_and_dp71(tmp_path, connected):
+    entity, callbacks, _ = passage_for(tmp_path)
+    device = entity._device
+    device.connected = connected
+    order = []
+    async def connect():
+        order.append("connect")
+        device.connected = True
+    async def settle(seconds):
+        assert seconds == 1.5
+        order.append("settle")
+    async def send(dev, code, payload, response_to, expect_response, **kwargs):
+        dp_id = payload[5]
+        order.append(dp_id)
+        if dp_id == 33:
+            report(entity, False)
+        elif dp_id == 71:
+            callbacks[0]([SimpleNamespace(id=71, type=DP.DT_RAW, value=reply_to(payload[9:]))])
+        else:
+            pytest.fail("Unexpected DP")
+    device.reconnect.side_effect = connect
+    with (
+        patch.object(fd50_commands, "send_packet", AsyncMock(side_effect=send)),
+        patch.object(fd50_commands.asyncio, "sleep", AsyncMock(side_effect=settle)) as pause,
+    ):
+        asyncio.run(entity.async_turn_on())
+    assert order == ([33, 71] if connected else ["connect", "settle", 33, 71])
+    assert pause.await_count == int(not connected)
+    assert device.reconnect.await_count == int(not connected)
+    assert device._dlock_dp71_last_result["status"] == "confirmed"

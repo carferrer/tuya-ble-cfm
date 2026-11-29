@@ -10,7 +10,7 @@ from .dlock_attempts import UnlockAttempt
 from .dlock_controls import async_open_locked, configured_unlock_seed
 from .switch import TuyaBLEPassageModeSwitch
 from .tuya_ble import TuyaBLEDataPointType
-from .tuya_ble.fd50_commands import command_lock, write_dp
+from .tuya_ble.fd50_commands import CONNECT_SETTLE_SECONDS, command_lock, write_dp
 
 CONFIRM_TIMEOUT = 15
 
@@ -41,7 +41,7 @@ class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
                 await self._device.reconnect()
                 if not self._device.connected:
                     raise HomeAssistantError("No se pudo conectar con DLOCK-X1")
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(CONNECT_SETTLE_SECONDS)
             confirmation = asyncio.get_running_loop().create_future()
             self._confirmation = confirmation
             self._desired_state = not desired

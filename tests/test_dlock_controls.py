@@ -267,17 +267,18 @@ def test_transport_ack_does_not_confirm_unlock(tmp_path, reply_kind):
     assert entity._device._dlock_dp71_last_result == {"status": "timeout"}
 
 
-def test_unlock_connection_precedes_timestamp_and_send(tmp_path):
+@pytest.mark.parametrize("connected", [False, True])
+def test_unlock_connection_precedes_timestamp_and_send(tmp_path, connected):
     entity, _, callbacks, _ = local_unlock_entity(tmp_path)
     device = entity._device
-    device.connected = False
+    device.connected = connected
     calls = []
     async def connect():
         calls.append("connect")
         device.connected = True
     async def sleep(delay):
         calls.append("settle")
-        assert delay == 0.5
+        assert delay == 1.5
     def now():
         calls.append("timestamp")
         return 1800000000
@@ -291,7 +292,8 @@ def test_unlock_connection_precedes_timestamp_and_send(tmp_path):
         patch(f"{CONTROLS}.asyncio.sleep", side_effect=sleep),
     ):
         asyncio.run(DLOCKUnlockTestButton.async_press(entity))
-    assert calls == ["connect", "settle", "timestamp", "send"]
+    assert calls == (["timestamp", "send"] if connected else ["connect", "settle", "timestamp", "send"])
+    assert device.reconnect.await_count == int(not connected)
 
 
 def test_failed_unlock_connection_sends_nothing(tmp_path):
@@ -327,9 +329,13 @@ def test_disconnected_write_connects_before_send_and_refuses_failed_connection()
             async def connect():
                 device.connected = True
             device.reconnect.side_effect = connect
-            with patch.object(fd50_commands.asyncio, "sleep", new_callable=AsyncMock):
+            with patch.object(fd50_commands.asyncio, "sleep", new_callable=AsyncMock) as settle:
                 await fd50_commands.write_dp(device, 31, DP.DT_ENUM, b"\x00")
-            send.assert_awaited_once()
+                settle.assert_awaited_once_with(1.5)
+                settle.reset_mock()
+                await fd50_commands.write_dp(device, 31, DP.DT_ENUM, b"\x01")
+                settle.assert_not_awaited()
+            assert send.await_count == 2
     asyncio.run(run())
 
 

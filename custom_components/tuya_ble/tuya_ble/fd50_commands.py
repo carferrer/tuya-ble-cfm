@@ -11,6 +11,8 @@ from .const import TuyaBLECode, TuyaBLEDataPointType
 from .exceptions import TuyaBLEDeviceError
 from .fd50 import send_packet
 
+CONNECT_SETTLE_SECONDS = 1.5
+
 
 def command_lock(device):
     lock = getattr(device, "_dlock_command_lock", None)
@@ -35,7 +37,7 @@ async def write_dp(device, dp_id, dp_type, value: bytes) -> None:
         await device.reconnect()
         if not device.connected:
             raise BleakError("DLOCK-X1: no authenticated BLE connection")
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(CONNECT_SETTLE_SECONDS)
     if getattr(device, "_expected_disconnect", False):
         raise BleakError("DLOCK-X1: disconnect pending")
     sn = (getattr(device, "_dlock_dp_sequence", 0) + 1) & 0xFFFFFFFF
