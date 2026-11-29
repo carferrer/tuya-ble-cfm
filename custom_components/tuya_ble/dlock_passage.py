@@ -6,6 +6,8 @@ import asyncio
 
 from homeassistant.exceptions import HomeAssistantError
 
+from .dlock_attempts import UnlockAttempt
+from .dlock_controls import async_open_locked, configured_unlock_seed
 from .switch import TuyaBLEPassageModeSwitch
 from .tuya_ble import TuyaBLEDataPointType
 from .tuya_ble.fd50_commands import command_lock, write_dp
@@ -15,6 +17,10 @@ CONFIRM_TIMEOUT = 15
 
 class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
     """Invert automatic lock; state/restoration use only actual DP33 reports."""
+
+    def __init__(self, hass, data, config_entry):
+        super().__init__(hass, data)
+        self._config_entry = config_entry
 
     @property
     def available(self) -> bool:
@@ -28,6 +34,9 @@ class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
         if self._device.product_id != "99gv5nmz":
             raise HomeAssistantError("Control exclusivo de DLOCK-X1")
         async with command_lock(self._device):
+            # Validate before connecting or changing DP33. Turning auto-lock
+            # back on remains possible without an opening seed.
+            seed = configured_unlock_seed(self._device, self._config_entry) if desired else None
             if not self._device.connected:
                 await self._device.reconnect()
                 if not self._device.connected:
@@ -37,8 +46,7 @@ class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
             self._confirmation = confirmation
             self._desired_state = not desired
             try:
-                # Capture: false disables auto-lock; true enables it. No
-                # DP71/DP70/DP46 or automatic opening follows either write.
+                # false disables auto-lock; require a real report before opening.
                 await write_dp(
                     self._device, 33, TuyaBLEDataPointType.DT_BOOL,
                     bytes((int(not desired),)),
@@ -61,3 +69,20 @@ class DLOCKPassageModeSwitch(TuyaBLEPassageModeSwitch):
                     confirmation.cancel()
                 self._confirmation = None
                 self._desired_state = None
+            if desired:
+                try:
+                    with UnlockAttempt(self._device) as attempt:
+                        attempt.activate()
+                        await async_open_locked(self._device, seed, attempt)
+                except asyncio.CancelledError:
+                    raise
+                except HomeAssistantError as err:
+                    raise HomeAssistantError(
+                        "Paso libre está activado, pero la apertura no se ha completado: "
+                        + str(err)
+                    ) from None
+                except Exception:
+                    raise HomeAssistantError(
+                        "Paso libre está activado, pero falló la apertura. Comprueba "
+                        "físicamente la cerradura antes de repetir; no se ha reintentado"
+                    ) from None

@@ -195,7 +195,7 @@ async def async_setup_entry(
     if data.device.product_id == "99gv5nmz":
         from .dlock_passage import DLOCKPassageModeSwitch
 
-        async_add_entities([DLOCKPassageModeSwitch(hass, data)])
+        async_add_entities([DLOCKPassageModeSwitch(hass, data, entry)])
         return
     if data.device.product_id in PASSAGE_PRODUCTS:
         registry = er.async_get(hass)

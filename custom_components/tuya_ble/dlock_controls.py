@@ -94,90 +94,100 @@ class DLOCKUnlockTestButton(TuyaBLEEntity, ButtonEntity):
             async with command_lock(self._device):
                 attempt.activate()
                 attempt.phase("configuration")
-                if CONF_DLOCK_SEED not in self._config_entry.options:
-                    raise HomeAssistantError(
-                        "No se ha definido el seed para esta cerradura. "
-                        "Añádelo en Tuya BLE → Configurar → Apertura local"
-                    )
-                try:
-                    seed = configured_seed(
-                        self._config_entry.options[CONF_DLOCK_SEED],
-                        self._device.product_id, self._device.device_id, self._device.address,
-                    )
-                except ValueError:
-                    raise HomeAssistantError(
-                        "El seed guardado no es válido para esta cerradura. "
-                        "Revísalo en Tuya BLE → Configurar → Apertura local"
-                    ) from None
-                # Generate the timestamp after connection, not before a slow handshake.
-                if not self._device.connected:
-                    attempt.phase("connecting")
-                    await self._device.reconnect()
-                    if not self._device.connected:
-                        raise HomeAssistantError("No se pudo conectar con DLOCK-X1")
-                    attempt.phase("settling")
-                    await asyncio.sleep(0.5)
-                attempt.phase("building_command")
-                command = build_command(seed, int(time.time()))
-                client = self._device._client
-                confirmation = asyncio.get_running_loop().create_future()
+                seed = configured_unlock_seed(self._device, self._config_entry)
+                await async_open_locked(self._device, seed, attempt)
 
-                def on_report(datapoints):
-                    if self._device._client is not client:
-                        attempt.data["session_changed"] = True
-                        return
-                    if confirmation.done():
-                        return
-                    for datapoint in datapoints:
-                        if datapoint.id != 71 or datapoint.type != TuyaBLEDataPointType.DT_RAW:
-                            continue
-                        result = response_result(command, datapoint.value)
-                        if result is None:
-                            attempt.data["unmatched_reports"] += 1
-                        else:
-                            attempt.data["matching_response_received"] = True
-                            attempt.data["response_code"] = result
-                            if result == 0:
-                                notify_local_open(self._device)
-                            confirmation.set_result(result)
-                            return
 
-                unsubscribe = self._device.register_callback(on_report)
-                self._device._dlock_dp71_last_result = {"status": "pending"}
-                try:
-                    attempt.phase("writing")
-                    await write_dp(self._device, 71, TuyaBLEDataPointType.DT_RAW, command)
-                    attempt.data["transport_ack_received"] = True
-                    attempt.phase("waiting_dp71")
-                    result = await asyncio.wait_for(confirmation, UNLOCK_TIMEOUT)
-                    self._device._dlock_dp71_last_result = {
-                        "status": "confirmed" if result == 0 else "rejected",
-                        "response_code": result,
-                    }
-                    attempt.data["status"] = "confirmed" if result == 0 else "rejected"
-                    if result != 0:
-                        raise HomeAssistantError(
-                            f"DLOCK-X1 rechazó DP71 (código {result}); no se ha reintentado"
-                        )
-                except TimeoutError:
-                    attempt.data["status"] = "timeout"
-                    self._device._dlock_dp71_last_result = {"status": "timeout"}
-                    raise HomeAssistantError(
-                        "No se confirmó la apertura DP71; comprueba físicamente la cerradura "
-                        "antes de repetir. No se ha reintentado"
-                    ) from None
-                except HomeAssistantError:
-                    raise
-                except asyncio.CancelledError:
-                    self._device._dlock_dp71_last_result = {"status": "cancelled"}
-                    raise
-                except Exception:
-                    self._device._dlock_dp71_last_result = {"status": "transport_error"}
-                    raise HomeAssistantError(
-                        "Falló la comunicación DP71; comprueba físicamente la cerradura "
-                        "antes de repetir. No se ha reintentado"
-                    ) from None
-                finally:
-                    unsubscribe()
-                    if not confirmation.done():
-                        confirmation.cancel()
+def configured_unlock_seed(device, config_entry):
+    """Validate this unit before a command can change passage mode."""
+    if CONF_DLOCK_SEED not in config_entry.options:
+        raise HomeAssistantError(
+            "No se ha definido el seed para esta cerradura. "
+            "Añádelo en Tuya BLE → Configurar → Apertura local"
+        )
+    try:
+        return configured_seed(
+            config_entry.options[CONF_DLOCK_SEED],
+            device.product_id, device.device_id, device.address,
+        )
+    except ValueError:
+        raise HomeAssistantError(
+            "El seed guardado no es válido para esta cerradura. "
+            "Revísalo en Tuya BLE → Configurar → Apertura local"
+        ) from None
+
+
+async def async_open_locked(device, seed, attempt):
+    """Send the existing DP71 sequence while the caller holds the unit's lock."""
+    # Generate the timestamp after connection, not before a slow handshake.
+    if not device.connected:
+        attempt.phase("connecting")
+        await device.reconnect()
+        if not device.connected:
+            raise HomeAssistantError("No se pudo conectar con DLOCK-X1")
+        attempt.phase("settling")
+        await asyncio.sleep(0.5)
+    attempt.phase("building_command")
+    command = build_command(seed, int(time.time()))
+    client = device._client
+    confirmation = asyncio.get_running_loop().create_future()
+
+    def on_report(datapoints):
+        if device._client is not client:
+            attempt.data["session_changed"] = True
+            return
+        if confirmation.done():
+            return
+        for datapoint in datapoints:
+            if datapoint.id != 71 or datapoint.type != TuyaBLEDataPointType.DT_RAW:
+                continue
+            result = response_result(command, datapoint.value)
+            if result is None:
+                attempt.data["unmatched_reports"] += 1
+            else:
+                attempt.data["matching_response_received"] = True
+                attempt.data["response_code"] = result
+                if result == 0:
+                    notify_local_open(device)
+                confirmation.set_result(result)
+                return
+
+    unsubscribe = device.register_callback(on_report)
+    device._dlock_dp71_last_result = {"status": "pending"}
+    try:
+        attempt.phase("writing")
+        await write_dp(device, 71, TuyaBLEDataPointType.DT_RAW, command)
+        attempt.data["transport_ack_received"] = True
+        attempt.phase("waiting_dp71")
+        result = await asyncio.wait_for(confirmation, UNLOCK_TIMEOUT)
+        device._dlock_dp71_last_result = {
+            "status": "confirmed" if result == 0 else "rejected",
+            "response_code": result,
+        }
+        attempt.data["status"] = "confirmed" if result == 0 else "rejected"
+        if result != 0:
+            raise HomeAssistantError(
+                f"DLOCK-X1 rechazó DP71 (código {result}); no se ha reintentado"
+            )
+    except TimeoutError:
+        attempt.data["status"] = "timeout"
+        device._dlock_dp71_last_result = {"status": "timeout"}
+        raise HomeAssistantError(
+            "No se confirmó la apertura DP71; comprueba físicamente la cerradura "
+            "antes de repetir. No se ha reintentado"
+        ) from None
+    except HomeAssistantError:
+        raise
+    except asyncio.CancelledError:
+        device._dlock_dp71_last_result = {"status": "cancelled"}
+        raise
+    except Exception:
+        device._dlock_dp71_last_result = {"status": "transport_error"}
+        raise HomeAssistantError(
+            "Falló la comunicación DP71; comprueba físicamente la cerradura "
+            "antes de repetir. No se ha reintentado"
+        ) from None
+    finally:
+        unsubscribe()
+        if not confirmation.done():
+            confirmation.cancel()

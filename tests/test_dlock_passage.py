@@ -10,6 +10,7 @@ from homeassistant.exceptions import HomeAssistantError
 from custom_components.tuya_ble import switch
 from custom_components.tuya_ble.devices import TuyaBLEEntity
 from custom_components.tuya_ble.dlock_passage import DLOCKPassageModeSwitch
+from custom_components.tuya_ble.dlock_unlock import CONF_DLOCK_SEED, seed_record
 from custom_components.tuya_ble.tuya_ble import fd50_commands
 from custom_components.tuya_ble.tuya_ble.const import TuyaBLECode, TuyaBLEDataPointType as DP
 
@@ -19,7 +20,11 @@ MODULE = "custom_components.tuya_ble.dlock_passage"
 def entity_for(product="99gv5nmz"):
     entity = DLOCKPassageModeSwitch.__new__(DLOCKPassageModeSwitch)
     entity._device = SimpleNamespace(product_id=product, connected=True,
-                                     _client=object(), reconnect=AsyncMock())
+                                     _client=object(), reconnect=AsyncMock(),
+                                     device_id="test-unit", address="AA:BB:CC:DD:EE:01")
+    entity._config_entry = SimpleNamespace(options={CONF_DLOCK_SEED: seed_record(
+        "0005616263646566676801", "99gv5nmz", "test-unit", entity._device.address,
+    )})
     entity._attr_is_on = None
     entity._confirmation = None
     entity._desired_state = None
@@ -37,13 +42,17 @@ def test_single_inverted_v4_dp33_and_real_confirmation(desired):
     async def send(device, dp, kind, value):
         assert entity.is_on is None  # No optimistic state.
         report(entity, not desired)
-    with patch(f"{MODULE}.write_dp", AsyncMock(side_effect=send)) as sender:
+    with (
+        patch(f"{MODULE}.write_dp", AsyncMock(side_effect=send)) as sender,
+        patch(f"{MODULE}.async_open_locked", new_callable=AsyncMock) as opening,
+    ):
         asyncio.run(entity.async_turn_on() if desired else entity.async_turn_off())
     sender.assert_awaited_once_with(entity._device, 33, DP.DT_BOOL, bytes((int(not desired),)))
     assert entity.is_on is desired
     assert entity._confirmation is None
     assert entity._desired_state is None
     assert not entity._device._dlock_command_lock.locked()
+    assert opening.await_count == int(desired)
 
 
 @pytest.mark.parametrize("value", [False, True])
@@ -117,7 +126,11 @@ def test_connect_settle_then_send_without_status_query():
         order.append("send")
         report(entity, False)
     entity._device.reconnect.side_effect = connect
-    with patch(f"{MODULE}.asyncio.sleep", side_effect=settle), patch(f"{MODULE}.write_dp", AsyncMock(side_effect=send)):
+    with (
+        patch(f"{MODULE}.asyncio.sleep", side_effect=settle),
+        patch(f"{MODULE}.write_dp", AsyncMock(side_effect=send)),
+        patch(f"{MODULE}.async_open_locked", new_callable=AsyncMock),
+    ):
         asyncio.run(entity.async_turn_on())
     assert order == ["connect", "settle", "send"]
 

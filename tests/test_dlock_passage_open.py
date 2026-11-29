@@ -1,0 +1,193 @@
+"""DLOCK passage activation opens once after confirmation, with per-unit seeds."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.tuya_ble.dlock_controls import DLOCKUnlockTestButton
+from custom_components.tuya_ble.dlock_unlock import CONF_DLOCK_SEED, build_command, seed_record
+from custom_components.tuya_ble.tuya_ble.const import TuyaBLEDataPointType as DP
+from test_dlock_controls import CONTROLS, local_unlock_entity, reply_to
+from test_dlock_passage import MODULE, entity_for, report
+
+
+def passage_for(tmp_path, unit=1):
+    opening, _, callbacks, unsubscribe = local_unlock_entity(
+        tmp_path, unit, seed=f"{unit:04x}6162636465666768{unit:02x}",
+    )
+    entity = entity_for()
+    entity._device = opening._device
+    entity._config_entry = opening._config_entry
+    return entity, callbacks, unsubscribe
+
+
+@pytest.mark.parametrize("unit", [1, 2, 3])
+def test_own_seed_after_real_dp33_confirmation_and_one_open(tmp_path, unit):
+    async def run():
+        entity, callbacks, unsubscribe = passage_for(tmp_path, unit)
+        device = entity._device
+        listener = MagicMock()
+        device._dlock_open_listeners = [listener]
+        mode_sent = asyncio.Event()
+        async def send_mode(*args):
+            mode_sent.set()  # Transport ACK alone must not open.
+        async def send_open(dev, dp, kind, command):
+            assert dev is device and dp == 71 and kind == DP.DT_RAW
+            assert entity.is_on is True
+            assert device._dlock_command_lock.locked()
+            seed = bytes.fromhex(entity._config_entry.options[CONF_DLOCK_SEED]["seed"])
+            assert command == build_command(seed, 1_800_000_000)
+            callbacks[0]([SimpleNamespace(id=71, type=DP.DT_RAW, value=reply_to(command))])
+        with (
+            patch(f"{MODULE}.write_dp", AsyncMock(side_effect=send_mode)) as mode,
+            patch(f"{CONTROLS}.write_dp", AsyncMock(side_effect=send_open)) as opening,
+            patch(f"{CONTROLS}.time.time", return_value=1_800_000_000),
+        ):
+            task = asyncio.create_task(entity.async_turn_on())
+            await mode_sent.wait()
+            opening.assert_not_awaited()
+            report(entity, False)
+            await asyncio.wait_for(task, 1)
+        mode.assert_awaited_once_with(device, 33, DP.DT_BOOL, b"\x00")
+        opening.assert_awaited_once()
+        listener.assert_called_once()
+        unsubscribe.assert_called_once()
+        assert device._dlock_dp71_last_result == {"status": "confirmed", "response_code": 0}
+        assert len(device._dlock_dp71_attempts) == 1
+        assert device._dlock_dp71_attempts[0]["status"] == "confirmed"
+        assert not device._dlock_command_lock.locked()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("problem", ["missing", "malformed", "other_unit"])
+def test_invalid_seed_does_not_connect_or_change_mode(tmp_path, problem):
+    entity, _, _ = passage_for(tmp_path)
+    options = entity._config_entry.options
+    if problem == "missing":
+        options.clear()
+    elif problem == "malformed":
+        options[CONF_DLOCK_SEED]["seed"] = "not-a-seed"
+    else:
+        options[CONF_DLOCK_SEED]["device_id"] = "different-lock"
+    entity._device.connected = False
+    with (
+        patch(f"{MODULE}.write_dp", new_callable=AsyncMock) as mode,
+        patch(f"{CONTROLS}.write_dp", new_callable=AsyncMock) as opening,
+    ):
+        with pytest.raises(HomeAssistantError, match="seed"):
+            asyncio.run(entity.async_turn_on())
+    mode.assert_not_awaited()
+    opening.assert_not_awaited()
+    entity._device.reconnect.assert_not_awaited()
+
+
+def test_deactivation_needs_no_seed_and_never_opens(tmp_path):
+    entity, _, _ = passage_for(tmp_path)
+    entity._config_entry.options.clear()
+    async def confirm(*args):
+        report(entity, True)
+    with (
+        patch(f"{MODULE}.write_dp", AsyncMock(side_effect=confirm)) as mode,
+        patch(f"{CONTROLS}.write_dp", new_callable=AsyncMock) as opening,
+    ):
+        asyncio.run(entity.async_turn_off())
+    mode.assert_awaited_once_with(entity._device, 33, DP.DT_BOOL, b"\x01")
+    opening.assert_not_awaited()
+    assert entity.is_on is False
+
+
+@pytest.mark.parametrize("problem", ["timeout", "transport", "cancel"])
+def test_dp33_failure_never_opens(tmp_path, problem):
+    entity, _, _ = passage_for(tmp_path)
+    error = {"timeout": None, "transport": RuntimeError("private-value"),
+             "cancel": asyncio.CancelledError()}[problem]
+    with (
+        patch(f"{MODULE}.write_dp", AsyncMock(side_effect=error)) as mode,
+        patch(f"{MODULE}.CONFIRM_TIMEOUT", 0.001),
+        patch(f"{CONTROLS}.write_dp", new_callable=AsyncMock) as opening,
+    ):
+        with pytest.raises((HomeAssistantError, asyncio.CancelledError)) as caught:
+            asyncio.run(entity.async_turn_on())
+    assert "private-value" not in str(caught.value)
+    mode.assert_awaited_once()
+    opening.assert_not_awaited()
+    assert not entity._device._dlock_command_lock.locked()
+
+
+@pytest.mark.parametrize("problem", ["timeout", "reject", "transport", "cancel"])
+def test_dp71_failure_keeps_confirmed_passage_and_does_not_retry(tmp_path, problem):
+    entity, callbacks, unsubscribe = passage_for(tmp_path)
+    async def mode(*args):
+        report(entity, False)
+    async def opening(dev, dp, kind, command):
+        if problem == "reject":
+            callbacks[0]([SimpleNamespace(id=71, type=DP.DT_RAW, value=reply_to(command, 1))])
+        elif problem == "transport":
+            raise RuntimeError("private-value")
+        elif problem == "cancel":
+            raise asyncio.CancelledError()
+    with (
+        patch(f"{MODULE}.write_dp", AsyncMock(side_effect=mode)) as send_mode,
+        patch(f"{CONTROLS}.write_dp", AsyncMock(side_effect=opening)) as send_open,
+        patch(f"{CONTROLS}.UNLOCK_TIMEOUT", 0.001),
+    ):
+        with pytest.raises((HomeAssistantError, asyncio.CancelledError)) as caught:
+            asyncio.run(entity.async_turn_on())
+    if problem != "cancel":
+        assert "Paso libre está activado" in str(caught.value)
+    assert "private-value" not in str(caught.value)
+    send_mode.assert_awaited_once()
+    send_open.assert_awaited_once()
+    assert entity.is_on is True
+    assert entity._confirmation is None
+    unsubscribe.assert_called_once()
+    assert not entity._device._dlock_command_lock.locked()
+    assert entity._device._dlock_dp71_attempts[0]["status"] != "confirmed"
+
+
+def test_same_unit_commands_wait_and_other_unit_remains_independent(tmp_path):
+    async def run():
+        first, callbacks, _ = passage_for(tmp_path, 1)
+        second, other_callbacks, _ = passage_for(tmp_path, 2)
+        mode_sent = asyncio.Event()
+        async def mode(device, *args):
+            if device is first._device:
+                mode_sent.set()
+            else:
+                report(second, False)
+        opened = []
+        async def opening(device, dp, kind, command):
+            opened.append(device)
+            cb = callbacks if device is first._device else other_callbacks
+            cb[0]([SimpleNamespace(id=71, type=DP.DT_RAW, value=reply_to(command))])
+        with (
+            patch(f"{MODULE}.write_dp", AsyncMock(side_effect=mode)),
+            patch(f"{CONTROLS}.write_dp", AsyncMock(side_effect=opening)),
+        ):
+            first_task = asyncio.create_task(first.async_turn_on())
+            await mode_sent.wait()
+            button = asyncio.create_task(DLOCKUnlockTestButton.async_press(first))
+            await asyncio.wait_for(second.async_turn_on(), 1)
+            assert opened == [second._device]
+            assert not button.done()
+            report(first, False)
+            await asyncio.wait_for(asyncio.gather(first_task, button), 1)
+            assert opened == [second._device, first._device, first._device]
+        assert not first._device._dlock_command_lock.locked()
+        assert not second._device._dlock_command_lock.locked()
+    asyncio.run(run())
+
+
+def test_seed_is_bound_to_each_entry_and_not_a_model_default(tmp_path):
+    first, _, _ = passage_for(tmp_path, 1)
+    second, _, _ = passage_for(tmp_path, 2)
+    first._config_entry.options[CONF_DLOCK_SEED] = seed_record(
+        "0002616263646566676802", "99gv5nmz", second._device.device_id, second._device.address,
+    )
+    with patch(f"{MODULE}.write_dp", new_callable=AsyncMock) as mode:
+        with pytest.raises(HomeAssistantError, match="seed"):
+            asyncio.run(first.async_turn_on())
+    mode.assert_not_awaited()
