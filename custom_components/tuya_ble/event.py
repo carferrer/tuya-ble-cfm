@@ -18,6 +18,8 @@ from .access import (
     ACCESS_STORE_MAX_KEYS,
     ACCESS_STORE_VERSION,
     DP_PASSAGE_MODE,
+    EVENT_PASSAGE_MODE_DISABLED,
+    EVENT_PASSAGE_MODE_DISABLED_ID,
     EVENT_PASSAGE_MODE_ENABLED,
     access_record_from_datapoint,
     access_record_key,
@@ -73,12 +75,12 @@ class TuyaBLEAccessEvent(EventEntity):
         self._ready = False
         self._queued_records: list[dict[str, Any]] = []
         self._passage_mode: bool | None = None
-        self._pending_passage_open = False
+        self._pending_passage_transitions: list[bool] = []
         if device.product_id not in PASSAGE_MODE_ENABLED_VALUE:
             self._attr_event_types = [
                 event_type
                 for event_type in ACCESS_EVENT_TYPES
-                if event_type != EVENT_PASSAGE_MODE_ENABLED
+                if event_type not in (EVENT_PASSAGE_MODE_ENABLED, EVENT_PASSAGE_MODE_DISABLED)
             ]
         self._attr_unique_id = f"{device.device_id}-access"
         self._attr_device_info = get_device_info(device)
@@ -134,13 +136,13 @@ class TuyaBLEAccessEvent(EventEntity):
             self._emit_record(record)
 
     @callback
-    def _emit_passage_mode_enabled(self) -> None:
-        """Report the observed transition into passage mode once."""
+    def _emit_passage_mode(self, enabled: bool) -> None:
+        """Report a confirmed mode transition, not a physical lock operation."""
         received_at = datetime.fromtimestamp(time.time(), UTC).isoformat()
         self._trigger_event(
-            EVENT_PASSAGE_MODE_ENABLED,
+            EVENT_PASSAGE_MODE_ENABLED if enabled else EVENT_PASSAGE_MODE_DISABLED,
             {
-                "event_type_id": DP_PASSAGE_MODE,
+                "event_type_id": DP_PASSAGE_MODE if enabled else EVENT_PASSAGE_MODE_DISABLED_ID,
                 "method": "passage_mode",
                 "dp_id": DP_PASSAGE_MODE,
                 "event_time": received_at,
@@ -164,11 +166,11 @@ class TuyaBLEAccessEvent(EventEntity):
                 self._passage_mode = (
                     datapoint.value is PASSAGE_MODE_ENABLED_VALUE[self._device.product_id]
                 )
-                if was_enabled is False and self._passage_mode:
+                if was_enabled is not None and was_enabled != self._passage_mode:
                     if self._ready:
-                        self._emit_passage_mode_enabled()
+                        self._emit_passage_mode(self._passage_mode)
                     else:
-                        self._pending_passage_open = True
+                        self._pending_passage_transitions.append(self._passage_mode)
                 continue
             record = access_record_from_datapoint(datapoint)
             if record is None:
@@ -235,9 +237,10 @@ class TuyaBLEAccessEvent(EventEntity):
         self._queued_records = []
         for record in queued:
             self._process_record(record)
-        if self._pending_passage_open:
-            self._pending_passage_open = False
-            self._emit_passage_mode_enabled()
+        pending_transitions = self._pending_passage_transitions
+        self._pending_passage_transitions = []
+        for enabled in pending_transitions:
+            self._emit_passage_mode(enabled)
 
 
 async def _async_connection_options_updated(

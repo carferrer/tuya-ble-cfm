@@ -155,7 +155,7 @@ La entidad `lock` de los cuatro productos muestra `locked` cuando el último DP4
 
 Al reiniciar HA, `lock`, `lock_motor_state` y `Modo paso libre` recuperan el último DP47 o DP33 Booleano recibido de la cerradura. Una lectura nueva sustituye el valor guardado; los valores provisionales de la caché BLE y las escrituras enviadas desde HA no lo sustituyen. Sin un valor guardado puede verse `unknown` hasta recibir el primer informe correspondiente. El estado del motor y la entidad `lock` están disponibles en los cuatro productos; `Modo paso libre` está disponible en `b3aouluh`, `7a4xvbtt` y LA-T01; la secuencia automática DP33 + DP71 de esta última está pendiente de prueba física.
 
-El interruptor Modo paso libre refleja el DP33 confirmado por la cerradura, invertido en `7a4xvbtt` y LA-T01. En `7a4xvbtt` y LA-T01, si la cerradura está desconectada, establece una sesión BLE emparejada, espera 500 ms y después escribe DP33; si ya está conectado, escribe sin esa espera. El nuevo intervalo tras la conexión está pendiente de prueba física. En LA-T01, la orden comprueba antes que la apertura DP71 local esté preparada, escribe DP33, espera 500 ms y envía una sola apertura DP71 local; solo después espera la confirmación DP33. Si falta la preparación, no escribe DP33. Habilitar la entidad no activa físicamente el modo. Las entidades deshabilitadas por defecto en la versión experimental se habilitan al cargar la integración; una deshabilitación manual del usuario se respeta. Se conserva el mismo `unique_id` y `entity_id`. En `b3aouluh`, `7a4xvbtt`, LA-T01 (`8gza4o8a`) y DLOCK-X1 (`99gv5nmz`), el evento `Access` emite `passage_mode_enabled` (`event_type_id: 33`, `method: passage_mode`) al observar la transición confirmada de paso libre desactivado a activado. Se respeta la polaridad: DP33=true activa paso libre en `b3aouluh`; DP33=false lo activa en las otras tres familias. No se emite al desactivarlo, con informes repetidos, al arrancar HA con el modo ya activado ni por enviar una orden sin recibir confirmación. Un primer estado sin valor previo solo establece la referencia. Es un aviso de activación del modo, no una confirmación de apertura física, y no se publica como alarma. `okkyfgfs` queda excluida porque no tiene un control de paso libre implementado. La hora del evento es la de recepción en HA; no es un registro histórico de apertura.
+El interruptor Modo paso libre refleja el DP33 confirmado por la cerradura, invertido en `7a4xvbtt` y LA-T01. En `7a4xvbtt` y LA-T01, si la cerradura está desconectada, establece una sesión BLE emparejada, espera 500 ms y después escribe DP33; si ya está conectado, escribe sin esa espera. El nuevo intervalo tras la conexión está pendiente de prueba física. En LA-T01, la orden comprueba antes que la apertura DP71 local esté preparada, escribe DP33, espera 500 ms y envía una sola apertura DP71 local; solo después espera la confirmación DP33. Si falta la preparación, no escribe DP33. Habilitar la entidad no activa físicamente el modo. Las entidades deshabilitadas por defecto en la versión experimental se habilitan al cargar la integración; una deshabilitación manual del usuario se respeta. Se conserva el mismo `unique_id` y `entity_id`. En `b3aouluh`, `7a4xvbtt`, LA-T01 (`8gza4o8a`) y DLOCK-X1 (`99gv5nmz`), el evento `Access` emite `passage_mode_enabled` (`event_type_id: 33`) al observar la transición confirmada de paso libre desactivado a activado y `passage_mode_disabled` (`event_type_id: 3300`) al observar la transición inversa. Ambos conservan `dp_id: 33` y `method: passage_mode`. Se respeta la polaridad: DP33=true activa paso libre en `b3aouluh`; DP33=false lo activa en las otras tres familias. No se emiten eventos con informes repetidos, al restaurar el estado durante el arranque de HA ni por enviar una orden sin recibir confirmación. Los cambios confirmados recibidos mientras se carga el almacenamiento se publican en orden, sin duplicar informes idénticos. Un primer estado sin valor previo solo establece la referencia. Son avisos del cambio de modo, no confirmaciones de apertura o bloqueo físico, y no se publican como alarma. Desactivar paso libre no implica que el mecanismo ya esté cerrado. `okkyfgfs` queda excluida porque no tiene un control de paso libre implementado. La hora del evento es la de recepción en HA; no es un registro histórico de apertura.
 
 `Last connected` conserva durante la desconexión la hora de la última conexión BLE emparejada vista por este proceso de HA. Tras un reinicio empieza sin valor hasta la siguiente conexión. `Update interval` muestra los minutos configurados en modo periódico; muestra 0 en los modos bajo demanda, detección de actividad y keep-alive. Ninguno de estos sensores abre conexiones BLE adicionales. El botón `Actualizar cerradura` fuerza una conexión y una lectura de estado únicamente cuando se pulsa; la conexión vuelve a seguir el modo de ahorro configurado.
 
@@ -235,6 +235,31 @@ Añadir un atributo nuevo, como `event_type_id`, no fuerza a reproducir eventos 
 
 Se aceptan los DP de apertura declarados como `DT_VALUE`. La integración emite únicamente los registros que recibe; no deduce una apertura a partir del estado del motor o de haber pulsado el botón de desbloqueo.
 
+## Eventos de modo paso libre
+
+Se publican en `Access`, solo para las familias con paso libre implementado: `b3aouluh`, `7a4xvbtt`, LA-T01 (`8gza4o8a`) y DLOCK-X1 (`99gv5nmz`). No envían órdenes a la cerradura ni modifican los controles, alarmas o registros de apertura.
+
+| DP | event_type_id | event_type | method |
+| --- | --- | --- | --- |
+| 33 | 33 | `passage_mode_enabled` | `passage_mode` |
+| 33 | 3300 | `passage_mode_disabled` | `passage_mode` |
+
+El ID 33 existente se mantiene. El ID 3300 identifica la desactivación, aunque el DP de origen continúa siendo 33. La hora es la de recepción en HA y `recovered` es false. No se añaden `member_id` ni `access_value`, porque no es una apertura identificada. El evento de desactivación no confirma un bloqueo físico.
+
+Si se usa el catálogo MSSQL `eventos_cerraduras_tuya`, añadir este tipo antes de registrar los nuevos eventos:
+
+```sql
+IF NOT EXISTS (
+    SELECT 1 FROM dbo.eventos_cerraduras_tuya WHERE id_evento = 3300
+)
+BEGIN
+    INSERT INTO dbo.eventos_cerraduras_tuya (id_evento, nombre_evento)
+    VALUES (3300, N'passage_mode_disabled');
+END;
+```
+
+No se cambia la estructura de la tabla histórica. Una automatización que ya escucha la entidad `event.…_access` e inserta el atributo `event_type_id` no necesita cambios, salvo que filtre explícitamente los tipos permitidos. Este SQL no se ejecuta desde la integración.
+
 ## Catálogo de alarmas
 
 Todas utilizan **DP21**, de tipo `DT_ENUM`.
@@ -262,7 +287,7 @@ Los valores de alarma desconocidos o los registros con fechas inválidas se igno
 | Atributo | Contenido |
 | --- | --- |
 | `event_type` | Nombre del tipo, según los catálogos |
-| `event_type_id` | Entero estable: DP de apertura o 2100 + enum de alarma |
+| `event_type_id` | Entero estable: DP de apertura, 33/3300 para paso libre o 2100 + enum de alarma |
 | `dp_id` | DP de origen |
 | `event_time` | Fecha original, ISO 8601 en UTC |
 | `received_at` | Fecha de recepción, ISO 8601 en UTC |

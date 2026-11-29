@@ -21,40 +21,43 @@ def _method(filename: str, class_name: str, method_name: str, namespace: dict):
     return namespace[method_name]
 
 
-def test_passage_event_only_on_observed_closed_to_open_transition():
+def test_passage_event_only_on_observed_mode_transitions():
     dp_type = SimpleNamespace(DT_BOOL="bool")
     namespace = {
         "PRODUCT_B3AOULUH": "b3aouluh",
         "DP_PASSAGE_MODE": 33,
         "PASSAGE_MODE_ENABLED_VALUE": {"b3aouluh": True, "7a4xvbtt": False, "8gza4o8a": False, "99gv5nmz": False},
         "EVENT_PASSAGE_MODE_ENABLED": "passage_mode_enabled",
+        "EVENT_PASSAGE_MODE_DISABLED": "passage_mode_disabled",
+        "EVENT_PASSAGE_MODE_DISABLED_ID": 3300,
         "TuyaBLEDataPointType": dp_type,
         "datetime": datetime,
         "UTC": UTC,
         "time": SimpleNamespace(time=lambda: 1790367222.0),
         "access_record_from_datapoint": lambda dp: None,
     }
-    emit = _method("event.py", "TuyaBLEAccessEvent", "_emit_passage_mode_enabled", namespace)
+    emit = _method("event.py", "TuyaBLEAccessEvent", "_emit_passage_mode", namespace)
     handle = _method("event.py", "TuyaBLEAccessEvent", "_handle_updates", namespace)
     events = []
     entity = SimpleNamespace(
         _device=SimpleNamespace(product_id="b3aouluh"),
         _passage_mode=None,
         _ready=True,
-        _pending_passage_open=False,
+        _pending_passage_transitions=[],
         _trigger_event=lambda kind, data: events.append((kind, data)),
         async_write_ha_state=lambda: None,
         _process_record=lambda record: None,
     )
-    entity._emit_passage_mode_enabled = lambda: emit(entity)
+    entity._emit_passage_mode = lambda enabled: emit(entity, enabled)
     entity._handle_updates = lambda updates: handle(entity, updates)
     report = lambda value: SimpleNamespace(id=33, type="bool", value=value)
 
-    entity._handle_updates([report(True), report(True), report(False)])
+    entity._handle_updates([report(True), report(True)])
     assert events == []  # An already-open startup state is only a baseline.
-    entity._handle_updates([report(True), report(True), report(False)])
-    assert len(events) == 1
-    kind, data = events[0]
+    entity._handle_updates([report(False), report(False), report(True), report(True), report(False)])
+    assert [kind for kind, _ in events] == ["passage_mode_disabled", "passage_mode_enabled", "passage_mode_disabled"]
+    assert [data["event_type_id"] for _, data in events] == [3300, 33, 3300]
+    kind, data = events[1]
     assert kind == "passage_mode_enabled"
     assert data["event_type_id"] == 33
     assert data["method"] == "passage_mode"
