@@ -27,6 +27,8 @@ EVENT_TEMPORARY_PASSWORD_UNLOCK = "temporary_password_unlock"
 EVENT_PHONE_REMOTE_UNLOCK = "phone_remote_unlock"
 EVENT_VOICE_REMOTE_UNLOCK = "voice_remote_unlock"
 EVENT_PASSAGE_MODE_ENABLED = "passage_mode_enabled"
+EVENT_PASSAGE_MODE_DISABLED = "passage_mode_disabled"
+EVENT_PASSAGE_MODE_DISABLED_ID = 3300
 DP_PASSAGE_MODE = 33
 
 # Tuya function definition for b3aouluh declares these unlock records as
@@ -48,7 +50,7 @@ ACCESS_RECORD_TYPES = {
 }
 ACCESS_EVENT_TYPES = [
     event_type for event_type, _method in ACCESS_RECORD_TYPES.values()
-] + [EVENT_PASSAGE_MODE_ENABLED]
+] + [EVENT_PASSAGE_MODE_ENABLED, EVENT_PASSAGE_MODE_DISABLED]
 ACCESS_RECORD_REPLAY_DELAY = 2.0
 ACCESS_STORE_VERSION = 1
 ACCESS_STORE_MAX_KEYS = 200
