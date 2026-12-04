@@ -1,5 +1,6 @@
 {
   "name": "Tuya BLE CFM",
   "zip_release": true,
-  "filename": "tuya_ble.zip"
+  "filename": "tuya_ble.zip",
+  "homeassistant": "2026.11.0"
 }
