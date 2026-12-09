@@ -633,7 +633,9 @@ class TuyaBLEDevice:
 
     def _disconnected(self, client: BleakClientWithServiceCache) -> None:
         """Disconnected callback."""
-        if client is not self._client:
+        if client is not self._client and not (
+            self._client is None and self._expected_disconnect
+        ):
             # A delayed callback from a discarded attempt must not tear down
             # its replacement or schedule another connection.
             return

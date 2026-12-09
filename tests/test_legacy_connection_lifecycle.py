@@ -171,6 +171,23 @@ def test_late_disconnect_from_old_attempt_cannot_clear_replacement():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("product", ["b3aouluh", "99gv5nmz"])
+def test_intentional_disconnect_still_notifies_and_clears_pairing(product):
+    async def run():
+        device = device_for(product)
+        client = device._client = client_for()
+        device._is_paired = True
+        disconnected = MagicMock()
+        device.register_disconnected_callback(disconnected)
+        async def disconnect():
+            device._disconnected(client)
+        client.disconnect.side_effect = disconnect
+        await device._execute_disconnect()
+        assert not device.connected and not device._is_paired
+        disconnected.assert_called_once()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("error", [BleakError("write failed"), BleakDBusError("org.bluez.Error.Failed", ["write failed"])])
 def test_handshake_write_failure_does_not_spawn_parallel_recovery(error):
     async def run():
