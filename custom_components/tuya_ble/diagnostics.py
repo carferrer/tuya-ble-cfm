@@ -58,6 +58,11 @@ def _runtime_diagnostics(hass: HomeAssistant, entry) -> dict[str, Any] | None:
         "offline_ble_credentials_stored": runtime.manager._has_credentials(
             entry.options
         ),
+        "legacy_connection": {
+            "stage": getattr(device, "_cfm_connection_stage", "not_started"),
+            "attempt_count": getattr(device, "_cfm_connection_attempt_count", 0),
+            "last_error": getattr(device, "_cfm_connection_last_error", None),
+        } if device.product_id != "99gv5nmz" else None,
         "connected": device.connected,
         "gatt_connected": bool(client is not None and client.is_connected),
         "paired": bool(getattr(device, "_is_paired", False)),

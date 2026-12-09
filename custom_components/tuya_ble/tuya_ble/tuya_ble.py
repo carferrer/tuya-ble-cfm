@@ -57,6 +57,9 @@ _LOGGER = logging.getLogger(__name__)
 
 BLEAK_EXCEPTIONS = (*BLEAK_RETRY_EXCEPTIONS, OSError)
 CANCEL_CONNECTION_CLEANUP_TIMEOUT = 5
+# One connection cycle owns its retries; the configured policy owns later cycles.
+LEGACY_CONNECT_ATTEMPTS = 3
+LEGACY_CONNECTION_TIMEOUT = 60
 
 @dataclass
 class TuyaBLEEntityDescription:
@@ -630,6 +633,10 @@ class TuyaBLEDevice:
 
     def _disconnected(self, client: BleakClientWithServiceCache) -> None:
         """Disconnected callback."""
+        if client is not self._client:
+            # A delayed callback from a discarded attempt must not tear down
+            # its replacement or schedule another connection.
+            return
         was_paired = self._is_paired
         self._is_paired = False
         if self._expected_disconnect:
@@ -643,7 +650,11 @@ class TuyaBLEDevice:
             return
         self._client = None
         self._fire_connection_status_callbacks()
-        
+        if self._connect_lock.locked():
+            # The handshake owner releases this client and decides whether to
+            # retry. A second task would wait on the same lock and outlive it.
+            return
+
         if was_paired:
             # Decide whether to schedule an automatic reconnect.
             # For power-saving switches (category "kg") we want to avoid
@@ -707,7 +718,7 @@ class TuyaBLEDevice:
             self._current_seq_num = 1
 
     async def _ensure_connected(self) -> None:
-        """Ensure connection to device is established."""
+        """Establish one bounded legacy handshake, releasing every failed link."""
         if getattr(self, "product_id", None) == "99gv5nmz":
             from .fd50 import ensure_connected
 
@@ -715,154 +726,84 @@ class TuyaBLEDevice:
             return
         if self._expected_disconnect:
             return
-        if self._connect_lock.locked():
-            _LOGGER.debug(
-                "%s: Connection already in progress,"
-                " waiting for it to complete; RSSI: %s",
-                self.address,
-                self.rssi,
-            )
         if self._client and self._client.is_connected and self._is_paired:
             return
         async with self._connect_lock:
-            # Check again while holding the lock
-            await asyncio.sleep(0.01)
             if self._client and self._client.is_connected and self._is_paired:
                 return
-            attempts_count = 100
-            while attempts_count > 0:
-                attempts_count -= 1
-                if attempts_count == 0:
-                    _LOGGER.error(
-                        "%s: Connecting, all attempts failed; RSSI: %s",
-                        self.address,
-                        self.rssi,
-                    )
-                    raise BleakNotFoundError()
-                try:
-                    # Each device has its own _connect_lock. Home Assistant
-                    # manages connection slots for the selected BLE proxy, so
-                    # a slow connection on one proxy must not hold up others.
-                    _LOGGER.debug(
-                        "%s: Connecting; RSSI: %s", self.address, self.rssi
-                    )
-                    client = await establish_connection(
-                        BleakClientWithServiceCache,
-                        self._ble_device,
-                        self.address,
-                        self._disconnected,
-                        use_services_cache=True,
-                        ble_device_callback=lambda: self._ble_device,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except BleakNotFoundError:
-                    _LOGGER.debug(
-                        "%s: device not found, not in range, or poor RSSI: %s",
-                        self.address,
-                        self.rssi,
-                        exc_info=True,
-                    )
-                    continue
-                except BLEAK_EXCEPTIONS:
-                    _LOGGER.debug(
-                        "%s: communication failed", self.address, exc_info=True
-                    )
-                    continue
-                except:
-                    _LOGGER.debug("%s: unexpected error",
-                                  self.address, exc_info=True)
-                    continue
-
-                if client and client.is_connected:
-                    _LOGGER.debug("%s: Connected; RSSI: %s",
-                                  self.address, self.rssi)
-                    self._client = client
-                    try:
-                        await self._client.start_notify(
-                            CHARACTERISTIC_NOTIFY, self._notification_handler
-                        )
-                    except asyncio.CancelledError:
-                        await self._close_cancelled_connection(client)
-                        raise
-                    except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
-                        self._client = None
-                        _LOGGER.debug("%s: starting notifications failed",
-                                      self.address, exc_info=True)
-                        continue
-                else:
-                    continue
-
-                if self._client and self._client.is_connected:
-                    _LOGGER.debug(
-                        "%s: Sending device info request", self.address)
-                    try:
-                        if not await self._send_packet_while_connected(
-                            TuyaBLECode.FUN_SENDER_DEVICE_INFO,
-                            bytes(0),
-                            0,
-                            True,
-                        ):
-                            self._client = None
-                            _LOGGER.debug(
-                                "%s: Sending device info request failed",
+            self._cfm_connection_attempt_count = 0
+            self._cfm_connection_last_error = None
+            self._cfm_connection_stage = "connecting"
+            try:
+                async with asyncio.timeout(LEGACY_CONNECTION_TIMEOUT):
+                    for attempt in range(LEGACY_CONNECT_ATTEMPTS):
+                        self._cfm_connection_attempt_count = attempt + 1
+                        self._cfm_connection_stage = "connecting"
+                        self._is_paired = False
+                        client = None
+                        ready = False
+                        cleaned = True
+                        try:
+                            # HA chooses the proxy and allocates its slots. Avoid
+                            # multiplying the connector's retries by our own.
+                            client = await establish_connection(
+                                BleakClientWithServiceCache,
+                                self._ble_device,
                                 self.address,
+                                self._disconnected,
+                                use_services_cache=True,
+                                ble_device_callback=lambda: self._ble_device,
+                                max_attempts=1,
                             )
-                            continue
-                    except asyncio.CancelledError:
-                        await self._close_cancelled_connection(client)
-                        raise
-                    except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
-                        self._client = None
-                        _LOGGER.debug("%s: Sending device info request failed",
-                                      self.address, exc_info=True)
-                        continue
-                else:
-                    continue
-
-                if self._client and self._client.is_connected:
-                    _LOGGER.debug("%s: Sending pairing request", self.address)
-                    try:
-                        if not await self._send_packet_while_connected(
-                            TuyaBLECode.FUN_SENDER_PAIR,
-                            self._build_pairing_request(),
-                            0,
-                            True,
-                        ):
-                            self._client = None
-                            _LOGGER.debug(
-                                "%s: Sending pairing request failed",
-                                self.address,
+                            if client is None or not client.is_connected:
+                                raise BleakError("BLE connection was not established")
+                            self._client = client
+                            self._cfm_connection_stage = "notifications"
+                            await client.start_notify(
+                                CHARACTERISTIC_NOTIFY, self._notification_handler
                             )
-                            continue
-                    except asyncio.CancelledError:
-                        await self._close_cancelled_connection(client)
-                        raise
-                    except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
-                        self._client = None
-                        _LOGGER.debug("%s: Sending pairing request failed",
-                                      self.address, exc_info=True)
-                        continue
-                else:
-                    continue
+                            self._cfm_connection_stage = "device_info"
+                            if not await self._send_packet_while_connected(
+                                TuyaBLECode.FUN_SENDER_DEVICE_INFO, b"", 0, True
+                            ):
+                                raise BleakError("Device information response timed out")
+                            self._cfm_connection_stage = "pairing"
+                            if not await self._send_packet_while_connected(
+                                TuyaBLECode.FUN_SENDER_PAIR,
+                                self._build_pairing_request(), 0, True,
+                            ):
+                                raise BleakError("Pairing response timed out")
+                            if not (client.is_connected and self._is_paired):
+                                raise BleakError("BLE pairing was not completed")
+                            ready = True
+                        except BLEAK_EXCEPTIONS as err:
+                            self._cfm_connection_last_error = type(err).__name__
+                            if attempt + 1 == LEGACY_CONNECT_ATTEMPTS:
+                                raise
+                        finally:
+                            if client is not None and not ready:
+                                cleaned = await self._close_cancelled_connection(client)
+                        if ready:
+                            self._cfm_connection_stage = "ready"
+                            self._cfm_connection_last_error = None
+                            self._fire_connected_callbacks()
+                            self._fire_connection_status_callbacks()
+                            return
+                        if not cleaned:
+                            # A stuck proxy must not accumulate more clients.
+                            raise BleakError("Failed BLE connection could not be released")
+            except BaseException as err:
+                self._cfm_connection_last_error = type(err).__name__
+                if not isinstance(err, asyncio.CancelledError):
+                    _LOGGER.warning(
+                        "%s: BLE connection failed at %s (%s); RSSI: %s",
+                        self.address, self._cfm_connection_stage,
+                        type(err).__name__, self.rssi,
+                    )
+                raise
 
-                break
-
-        if self._client:
-            if self._client.is_connected:
-                if self._is_paired:
-                    _LOGGER.debug("%s: Successfully connected", self.address)
-                    self._fire_connected_callbacks()
-                    self._fire_connection_status_callbacks()
-                else:
-                    _LOGGER.error("%s: Connected but not paired", self.address)
-            else:
-                _LOGGER.error("%s: Not connected", self.address)
-        else:
-            _LOGGER.error("%s: No client device", self.address)
-
-    async def _close_cancelled_connection(self, client) -> None:
-        """Release an unfinished handshake while still holding _connect_lock."""
+    async def _close_cancelled_connection(self, client) -> bool:
+        """Release a failed/cancelled handshake while holding _connect_lock."""
         self._client = None
         self._is_paired = False
         expected_disconnect = self._expected_disconnect
@@ -870,11 +811,13 @@ class TuyaBLEDevice:
         try:
             async with asyncio.timeout(CANCEL_CONNECTION_CLEANUP_TIMEOUT):
                 await client.disconnect()
+            return True
         except Exception as err:
             _LOGGER.debug(
-                "%s: Cancelled connection cleanup failed (%s)",
+                "%s: Failed connection cleanup failed (%s)",
                 self.address, type(err).__name__,
             )
+            return False
         finally:
             self._expected_disconnect = expected_disconnect
 
@@ -1143,6 +1086,9 @@ class TuyaBLEDevice:
                 BLEAK_BACKOFF_TIME,
                 ex,
             )
+            if self._connect_lock.locked():
+                # The current handshake owns recovery; never queue a duplicate.
+                raise
             if self._is_paired:
                 asyncio.create_task(self._resend_packets(packets))
             else:
@@ -1156,6 +1102,9 @@ class TuyaBLEDevice:
                 self.rssi,
                 ex,
             )
+            if self._connect_lock.locked():
+                # The current handshake owns recovery; never queue a duplicate.
+                raise
             if self._is_paired:
                 asyncio.create_task(self._resend_packets(packets))
             else:

@@ -82,7 +82,6 @@ def test_legacy_transport_is_preserved() -> None:
     transport = _text("tuya_ble/tuya_ble.py")
     transport_const = _text("tuya_ble/const.py")
 
-    assert "attempts_count = 100" in transport
     assert "_parse_datapoints_v3" in transport
     assert "FUN_RECEIVE_SIGN_TIME_DP" in transport
     assert 'SERVICE_UUID = "0000fd50-0000-1000-8000-00805f9b34fb"' in transport_const
