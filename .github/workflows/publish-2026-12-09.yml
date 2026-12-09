@@ -1,0 +1,87 @@
+name: Publish 2026.12.09
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-2026-12-09.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'carferrer/tuya-ble-cfm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: 2026.12.09
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require all validation workflows on this exact commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 36); do
+            gh api "repos/$GH_REPO/actions/runs?head_sha=$GITHUB_SHA&event=push&per_page=100" > runs.json
+            result=$(jq -r '
+              [.workflow_runs[] | select(.name == "Quality" or .name == "Hassfest" or .name == "HACS validation")]
+              | group_by(.name) | map(max_by(.run_attempt))
+              | if any(.[]; .status == "completed" and .conclusion != "success") then "failed"
+                elif length == 3 and all(.[]; .status == "completed" and .conclusion == "success") then "passed"
+                else "pending" end' runs.json)
+            if [ "$result" = passed ]; then exit 0; fi
+            if [ "$result" = failed ]; then cat runs.json; exit 1; fi
+            sleep 20
+          done
+          echo "Timed out waiting for required validation workflows"
+          exit 1
+      - name: Build and verify HACS ZIP
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, zipfile
+          root = pathlib.Path("custom_components/tuya_ble")
+          manifest = json.loads((root / "manifest.json").read_text())
+          assert manifest["version"] == os.environ["TAG"]
+          files = sorted(pathlib.Path(p) for p in subprocess.check_output(
+              ["git", "ls-files", "custom_components/tuya_ble"], text=True).splitlines())
+          assert files and all(p.is_file() for p in files)
+          with zipfile.ZipFile("tuya_ble.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+              for path in files:
+                  archive.write(path, path.relative_to(root).as_posix())
+          with zipfile.ZipFile("tuya_ble.zip") as archive:
+              assert archive.testzip() is None
+              assert archive.namelist() == [p.relative_to(root).as_posix() for p in files]
+              for path in files:
+                  assert archive.read(path.relative_to(root).as_posix()) == path.read_bytes()
+          print("Verified", len(files), "files; SHA256", hashlib.sha256(pathlib.Path("tuya_ble.zip").read_bytes()).hexdigest())
+          PY
+      - name: Publish release and verify the downloaded asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.txt <<'NOTES'
+          ## Cambios
+          - Filtra anuncios Bluetooth corruptos antes de mostrar nuevos dispositivos Tuya BLE.
+          - Permite redescubrir un dispositivo cuando llega un paquete válido, incluso si solo cambian sus bytes originales.
+          - Conserva las omisiones existentes y el descubrimiento de dispositivos nuevos sin exigir nombres, modelos ni MAC conocidos.
+          - Mantiene las conexiones, comandos, entidades e identificadores de las cerraduras configuradas.
+          
+          ## Validación
+          714 pruebas con Home Assistant 2026.12.0 y Python 3.14.10; Ruff, Hassfest y HACS correctos. Incluye una regresión con el gestor Bluetooth real.
+          
+          ## Actualización
+          Actualizar la integración desde HACS y reiniciar Home Assistant para cargar el código nuevo. No es necesario borrar ni volver a añadir los dispositivos.
+          Requiere Home Assistant 2026.11.0 o posterior.
+          
+          El filtro descarta corrupción estructural verificable. Una MAC alterada con un anuncio estructuralmente válido no se bloquea por semejanza, para evitar ocultar dispositivos legítimos.
+          
+          PR: https://github.com/carferrer/tuya-ble-cfm/pull/33
+          Comparación: https://github.com/carferrer/tuya-ble-cfm/compare/2026.12.01...2026.12.09
+          NOTES
+          gh release create "$TAG" tuya_ble.zip --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.txt --latest
+          gh release download "$TAG" --pattern tuya_ble.zip --dir downloaded
+          cmp tuya_ble.zip downloaded/tuya_ble.zip
+          echo "Published ZIP downloaded and verified"

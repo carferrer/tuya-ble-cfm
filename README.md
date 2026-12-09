@@ -145,6 +145,13 @@ La instalación de referencia utiliza cuatro `b3aouluh` y una `okkyfgfs`. Se ha 
 
 En `7a4xvbtt` se leen batería porcentual (DP8), última alarma (DP21), estado del motor (DP47), accesos (DP12/13/14/15/19/55/62) y alarmas recibidas. También se ofrecen la conexión BLE, RSSI, última conexión, intervalo y el botón de actualización manual. El botón DP6 envía una sola vez `01 01` (abrir, miembro 1), sin pausa ni segundo envío; se ha confirmado que desbloquea físicamente esta unidad. Es el formato descrito por [Tuya para DP6](https://developer.tuya.com/en/docs/iot/ble?id=K9ow3vcpn71ua). La entidad `lock` muestra el último DP47 y usa ese mismo comando de apertura para **Bloquear** y **Desbloquear**, como en las otras cerraduras. La app de Tuya llama a este ajuste «Interruptor de desbloqueo automático»: activado vuelve a bloquear después de abrir y desactivado deja la cerradura abierta. Por ello el interruptor «Modo paso libre» invierte DP33: encenderlo envía `false` (desactivar cierre automático) y apagarlo envía `true`. El propietario ha confirmado que el interruptor funciona físicamente desde HA en esta unidad. La integración mantiene además el sensor «Cierre automático» de solo lectura, que muestra el valor directo de DP33; ambos restauran el último informe recibido. Los DP36 (`auto_lock_time`) y DP46 (`manual_lock`) tampoco se escriben. En la prueba de la `7a4xvbtt`, DP8 informó 100 %, DP47 pasó a `true` durante la apertura y volvió a `false`, DP12 informó valor 100 para una apertura por huella y DP21 informó enum 0 tras una huella incorrecta, coherente con `wrong_finger`. DP33 informó `true` antes de la prueba del interruptor; el funcionamiento del modo paso libre desde HA se confirmó después. Las entidades `event.*` mostraron tanto `fingerprint_unlock` como `wrong_finger` en HA. Se ha comprobado que recupera varias aperturas pendientes. Para generar `wrong_finger` o `wrong_password` esta unidad requiere varios intentos fallidos de huella o código, respectivamente; un solo fallo no genera una alarma. Queda por confirmar si entrega alarmas generadas mientras HA está desconectado y la correspondencia física de los demás valores. No se observó ninguna solicitud DP69.
 
+## Etiquetas de las releases
+
+Las nuevas publicaciones usan la fecha local de España en formato `AAAA.MM.DD`.
+Si se publica más de una versión el mismo día, se añaden los sufijos `.01`, `.02`,
+etc. La versión de `manifest.json` coincide con la etiqueta. Se conservan las
+etiquetas históricas publicadas con el formato anterior.
+
 ## Instalación y actualización
 
 **Versión mínima requerida: Home Assistant 2026.11.0.** También se aplica a la instalación manual. HACS/Marketplace lee este requisito desde `hacs.json` para las releases publicadas.
