@@ -21,7 +21,7 @@ jobs:
           args: check --output-format=github custom_components/tuya_ble tests
 
   pytest:
-    name: Pytest with Home Assistant 2026.12.0 (Python 3.14.10)
+    name: Pytest with Home Assistant 2026.12.1 (Python 3.14.10)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
