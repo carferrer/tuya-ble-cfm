@@ -1,6 +1,7 @@
 {
     "config": {
         "abort": {
+            "invalid_discovery_info": "The Bluetooth advertisement is incomplete or malformed. Discovery will retry when a valid advertisement arrives.",
             "no_unconfigured_devices": "No unconfigured devices found."
         },
         "error": {

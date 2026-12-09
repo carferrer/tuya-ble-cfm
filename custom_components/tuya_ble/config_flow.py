@@ -17,6 +17,8 @@ from homeassistant.config_entries import (
 )
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
+    async_clear_address_from_match_history,
+    async_clear_advertisement_history,
     async_discovered_service_info,
 )
 from homeassistant.const import (
@@ -54,6 +56,7 @@ from .const import (
     DOMAIN,
 )
 from .devices import TuyaBLEData, get_device_readable_name
+from .discovery import valid_advertisement
 from .cloud import HASSTuyaBLEDeviceManager
 from .dlock_unlock import CONF_DLOCK_SEED, PRODUCT_ID as DLOCK_PRODUCT_ID, seed_record
 
@@ -328,6 +331,14 @@ class TuyaBLEConfigFlow(ConfigFlow, domain=DOMAIN):
         """Handle the bluetooth discovery step."""
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
+        if not self._valid_discovery(discovery_info):
+            # Rearm both caches: a raw-only correction can leave all parsed
+            # fields unchanged, so clearing just the service match is not
+            # enough to pass the Bluetooth manager's duplicate-data guard.
+            # Neither API immediately replays the rejected cached packet.
+            async_clear_advertisement_history(self.hass, discovery_info.address)
+            async_clear_address_from_match_history(self.hass, discovery_info.address)
+            return self.async_abort(reason="invalid_discovery_info")
         self._discovery_info = discovery_info
         if self._manager is None:
             self._manager = HASSTuyaBLEDeviceManager(self.hass, self._data)
@@ -339,6 +350,16 @@ class TuyaBLEConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         }
         return await self.async_step_login()
+
+    @callback
+    def _valid_discovery(self, discovery_info: BluetoothServiceInfoBleak) -> bool:
+        """Validate candidates without changing discovery state or credentials."""
+        service_data = (discovery_info.service_data or {}).get(SERVICE_UUID)
+        return (
+            service_data is not None
+            and len(service_data) > 1
+            and valid_advertisement(getattr(discovery_info, "raw", None))
+        )
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -419,8 +440,7 @@ class TuyaBLEConfigFlow(ConfigFlow, domain=DOMAIN):
                 if (
                     discovery.address in current_addresses
                     or discovery.address in self._discovered_devices
-                    or discovery.service_data is None
-                    or not SERVICE_UUID in discovery.service_data.keys()
+                    or not self._valid_discovery(discovery)
                 ):
                     continue
                 self._discovered_devices[discovery.address] = discovery
