@@ -48,12 +48,14 @@ def test_invalid_discovery_aborts_before_cloud_and_rearms_address(info):
     flow = flow_for()
     with (
         patch.object(config_flow, "async_clear_address_from_match_history") as clear,
+        patch.object(config_flow, "async_clear_advertisement_history") as clear_advertisements,
         patch.object(config_flow, "HASSTuyaBLEDeviceManager") as manager,
     ):
         result = asyncio.run(flow.async_step_bluetooth(info))
     assert result["type"] == "abort"
     assert result["reason"] == "invalid_discovery_info"
     clear.assert_called_once_with(flow.hass, info.address)
+    clear_advertisements.assert_called_once_with(flow.hass, info.address)
     manager.assert_not_called()
     assert flow._discovery_info is None
     flow.hass.config_entries.async_update_entry.assert_not_called()
@@ -67,12 +69,14 @@ def test_new_unnamed_weak_device_can_be_discovered_without_known_credentials(raw
     flow.async_step_login = AsyncMock(return_value={"type": "form", "step_id": "login"})
     with (
         patch.object(config_flow, "async_clear_address_from_match_history") as clear,
+        patch.object(config_flow, "async_clear_advertisement_history") as clear_advertisements,
         patch.object(config_flow, "get_device_readable_name", AsyncMock(return_value="New device")),
     ):
         result = asyncio.run(flow.async_step_bluetooth(info))
     assert result["step_id"] == "login"
     assert flow.unique_id == ADDRESS
     assert flow._discovery_info is info
+    clear_advertisements.assert_not_called()
     clear.assert_not_called()
 
 
@@ -83,11 +87,13 @@ def test_valid_packet_after_corruption_can_start_a_new_flow():
     later.async_step_login = AsyncMock(return_value={"step_id": "login"})
     with (
         patch.object(config_flow, "async_clear_address_from_match_history") as clear,
+        patch.object(config_flow, "async_clear_advertisement_history") as clear_advertisements,
         patch.object(config_flow, "get_device_readable_name", AsyncMock(return_value="New device")),
     ):
         assert asyncio.run(first.async_step_bluetooth(discovery(raw=CORRUPT_RAW)))["type"] == "abort"
         assert asyncio.run(later.async_step_bluetooth(discovery()))["step_id"] == "login"
     clear.assert_called_once_with(first.hass, ADDRESS)
+    clear_advertisements.assert_called_once_with(first.hass, ADDRESS)
 
 
 def test_adapter_without_raw_attribute_and_future_product_payload_are_allowed():
@@ -102,10 +108,12 @@ def test_existing_entries_still_abort_without_clearing_match_history(source):
     flow = flow_for(entries=[entry])
     with (
         patch.object(config_flow, "async_clear_address_from_match_history") as clear,
+        patch.object(config_flow, "async_clear_advertisement_history") as clear_advertisements,
         patch.object(config_flow, "HASSTuyaBLEDeviceManager") as manager,
         pytest.raises(AbortFlow, match="already_configured"),
     ):
         asyncio.run(flow.async_step_bluetooth(discovery(raw=CORRUPT_RAW)))
+    clear_advertisements.assert_not_called()
     clear.assert_not_called()
     manager.assert_not_called()
 
@@ -122,9 +130,11 @@ def test_manual_picker_filters_corruption_but_keeps_new_devices():
         patch.object(config_flow, "async_discovered_service_info", return_value=[discovery(), new, legacy, corrupt, unrelated]),
         patch.object(config_flow, "get_device_readable_name", AsyncMock(return_value="Device")),
         patch.object(config_flow, "async_clear_address_from_match_history") as clear,
+        patch.object(config_flow, "async_clear_advertisement_history") as clear_advertisements,
     ):
         assert asyncio.run(flow.async_step_device())["step_id"] == "device"
     assert set(flow._discovered_devices) == {new.address, legacy.address}
+    clear_advertisements.assert_not_called()
     clear.assert_not_called()  # In particular, do not rediscover unrelated integrations.
 
 
@@ -133,6 +143,8 @@ def test_manual_picker_without_valid_candidates():
     with (
         patch.object(config_flow, "async_discovered_service_info", return_value=[discovery(raw=CORRUPT_RAW)]),
         patch.object(config_flow, "async_clear_address_from_match_history") as clear,
+        patch.object(config_flow, "async_clear_advertisement_history") as clear_advertisements,
     ):
         assert asyncio.run(flow.async_step_device())["reason"] == "no_unconfigured_devices"
+    clear_advertisements.assert_not_called()
     clear.assert_not_called()

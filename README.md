@@ -11,7 +11,10 @@ Permite controlar las funciones básicas, configurar cuándo conectar por Blueto
 Se descartan anuncios con estructuras Bluetooth truncadas o longitudes de UUID
 imposibles antes de abrir la configuración o incluirlos en el selector manual.
 Una dirección rechazada puede descubrirse de nuevo cuando llegue un anuncio
-válido; no se añade a la lista de omitidos.
+válido; no se añade a la lista de omitidos. Se limpian tanto el historial de
+anuncios de esa dirección como el de coincidencias del servicio: así, un paquete
+corregido puede volver a descubrirse aunque solo cambien sus bytes originales
+y los datos interpretados sigan siendo iguales.
 
 El filtro no exige un nombre, una MAC de fabricante, un modelo conocido, una
 intensidad de señal mínima ni credenciales previas en Tuya. Los adaptadores que

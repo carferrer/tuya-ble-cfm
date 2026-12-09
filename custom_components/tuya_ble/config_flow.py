@@ -18,6 +18,7 @@ from homeassistant.config_entries import (
 from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_clear_address_from_match_history,
+    async_clear_advertisement_history,
     async_discovered_service_info,
 )
 from homeassistant.const import (
@@ -331,8 +332,11 @@ class TuyaBLEConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
         if not self._valid_discovery(discovery_info):
-            # HA caches the first service match, even when its flow aborts.
-            # Allow a later valid packet, without replaying this cached one.
+            # Rearm both caches: a raw-only correction can leave all parsed
+            # fields unchanged, so clearing just the service match is not
+            # enough to pass the Bluetooth manager's duplicate-data guard.
+            # Neither API immediately replays the rejected cached packet.
+            async_clear_advertisement_history(self.hass, discovery_info.address)
             async_clear_address_from_match_history(self.hass, discovery_info.address)
             return self.async_abort(reason="invalid_discovery_info")
         self._discovery_info = discovery_info
