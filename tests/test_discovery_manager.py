@@ -77,7 +77,7 @@ def test_raw_only_correction_reaches_discovery_with_both_caches_cleared(
             patch.object(config_flow, "async_clear_advertisement_history")
         )
         with (
-            patch("homeassistant.components.bluetooth.api.get_manager", return_value=manager),
+            patch("homeassistant.components.bluetooth.api._get_manager", return_value=manager),
             patch("homeassistant.components.bluetooth.manager.discovery_flow.async_create_flow", side_effect=capture_flow),
             patch.object(config_flow, "get_device_readable_name", AsyncMock(return_value="New device")),
             no_clear,
