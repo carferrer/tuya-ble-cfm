@@ -106,7 +106,7 @@ Los datos privados se mantienen fuera de GitHub. Los valores DP70/71 siguen ocul
 ### Validación y límites conocidos DLOCK-X1
 
 - Se han confirmado conexión, porcentaje de batería, eventos recibidos, volumen, apertura local, conservación del seed tras reiniciar y las dos acciones de paso libre. El historial de intentos permitió identificar los fallos de confirmación.
-- Las pruebas automáticas de GitHub usan Home Assistant **2026.12.0** y Python **3.14.10**. El propietario confirmó en HA 2026.11.3 la apertura desde desconexión y las dos acciones de paso libre.
+- Las pruebas automáticas de GitHub ejecutan la suite completa en Home Assistant **2026.11.0** (mínimo compatible) y **2026.12.1**, con Python **3.14.10** y las dependencias correspondientes a cada versión de HA. Ambos entornos se comprueban en cada push y PR. El propietario confirmó en HA 2026.11.3 la apertura desde desconexión y las dos acciones de paso libre.
 - Sigue pendiente confirmar la recuperación de aperturas y alarmas generadas durante la desconexión. En una prueba tampoco apareció la apertura en el historial de Tuya; no se garantiza que el firmware almacene y entregue todos los eventos.
 - El estado `lock` combina informes y estimaciones: DP47 no cambia en todas las aperturas. No hay una orden de cierre independiente verificada; la desactivación de paso libre usa un ciclo de apertura con cierre automático.
 - La prueba de paso libre no certifica que nunca falle una primera apertura independiente desde desconexión. Ante un nuevo fallo, comprobar el efecto físico y descargar el diagnóstico antes de reiniciar; no hay reintento automático.

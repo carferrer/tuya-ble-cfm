@@ -1,16 +1,7 @@
-homeassistant==2026.12.0
-pytest==9.1.1
-pycryptodome
-bleak-retry-connector==4.7.1
-aiousbwatcher==1.1.2
-serialx==1.15.1
-aiohasupervisor==0.11.0
-tuya-device-handlers==2026.12.2
-tuya-iot-py-sdk==0.6.6
-pycountry>23.0.0
-bleak==3.0.2
-bluetooth-adapters==2.4.0
-bluetooth-auto-recovery==1.6.4
-bluetooth-data-tools==1.29.24
+# Default test environment: HA 2026.12 and its integration dependencies.
+-r requirements-test-common.txt
+homeassistant==2026.12.1
 dbus-fast==5.2.0
 habluetooth==7.2.1
+tuya-device-handlers==2026.12.2
+aiohasupervisor==0.11.0
