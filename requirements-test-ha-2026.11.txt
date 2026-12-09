@@ -1,7 +1,0 @@
-# HA minimum supported version and its integration dependencies.
--r requirements-test-common.txt
-homeassistant==2026.11.0
-dbus-fast==5.0.22
-habluetooth==7.1.2
-tuya-device-handlers==0.0.34
-aiohasupervisor==0.8.1
