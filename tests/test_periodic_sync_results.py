@@ -69,7 +69,7 @@ def test_periodic_counter_preserves_reads_schedule_and_idle_window(product, resp
             assert not device._lock_power_saver_idle_task.done()
             assert not device._cfm_activity_detection_enabled
             # An ACK is not evidence that the lock reported new datapoints.
-            assert not list(device.datapoints)
+            assert len(device.datapoints) == 0
         finally:
             await stop(device)
     asyncio.run(run())
