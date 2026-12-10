@@ -238,6 +238,8 @@ Las conexiones de cerraduras distintas se inician de forma independiente. Cada u
 
 En modo periódico, los avisos se reciben al sincronizar, no necesariamente en el momento del suceso. Un intervalo mayor reduce la frecuencia de conexiones y aumenta la espera de los avisos. No se ha medido todavía la autonomía final de las baterías.
 
+En el diagnóstico, `periodic_sync_success_count` cuenta los ciclos cuyas **dos solicitudes de estado reciben confirmación del transporte**. Un timeout, una solicitud omitida durante la desconexión o una excepción no suman un éxito; `periodic_sync_last_error` registra el fallo y se limpia al iniciar el siguiente ciclo. Una confirmación no garantiza datos de batería o eventos nuevos: para comprobarlos hay que consultar los DP recibidos y sus fechas. El contador no añade consultas ni reintentos y conserva el intervalo y la ventana de desconexión existentes.
+
 ## Recuperación de registros locales
 
 En `b3aouluh`, DP69 participa en la recuperación de registros pendientes. La integración responde a la solicitud de la cerradura y confirma los registros con fecha mediante un acuse de recibo de un byte de éxito (`0x00`).

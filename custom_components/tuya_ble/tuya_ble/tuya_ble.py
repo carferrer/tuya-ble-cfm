@@ -349,9 +349,9 @@ class TuyaBLEDevice:
         await self._ensure_connected()
         await self.update()
 
-    async def update(self) -> None:
+    async def update(self) -> bool:
         _LOGGER.debug("%s: Updating", self.address)
-        await self._send_packet(TuyaBLECode.FUN_SENDER_DEVICE_STATUS, bytes())
+        return await self._send_packet(TuyaBLECode.FUN_SENDER_DEVICE_STATUS, bytes())
 
     async def _update_device_info(self) -> bool:
         if self._device_info is None:
@@ -962,14 +962,14 @@ class TuyaBLEDevice:
         data: bytes,
         wait_for_response: bool = True,
         # retry: int | None = None,
-    ) -> None:
+    ) -> bool:
         """Send packet to device and optional read response."""
         if self._expected_disconnect:
-            return
+            return False
         await self._ensure_connected()
         if self._expected_disconnect:
-            return
-        await self._send_packet_while_connected(code, data, 0, wait_for_response)
+            return False
+        return await self._send_packet_while_connected(code, data, 0, wait_for_response)
 
     async def _send_response(
         self,

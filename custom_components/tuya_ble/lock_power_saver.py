@@ -116,9 +116,10 @@ def enable_lock_power_saver(
         code: Any,
         data: bytes,
         wait_for_response: bool = True,
-    ) -> None:
-        await original_send_packet(code, data, wait_for_response)
+    ) -> bool:
+        result = await original_send_packet(code, data, wait_for_response)
         _touch(self)
+        return result
 
     async def _send_response(
         self: Any,
