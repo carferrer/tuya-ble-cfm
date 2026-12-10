@@ -163,16 +163,20 @@ def setup_connection_policy(
             )
             await device.reconnect()
             await asyncio.sleep(0.1)
-            await device.update()
+            first_response = await device.update()
             await asyncio.sleep(0.5)
-            await device.update()
-            device._cfm_periodic_sync_success_count += 1
+            second_response = await device.update()
 
             # Keep the GATT window open after the refresh. On b3 locks, cached
             # access records can arrive a few seconds after the DP69 exchange.
             touch = getattr(device, "_lock_power_saver_touch", None)
             if touch is not None:
                 touch(5.0)
+            # Preserve both existing reads and their idle window even when a
+            # response times out. A confirmed request does not imply fresh DPs.
+            if first_response is not True or second_response is not True:
+                raise TimeoutError("Periodic BLE status response not confirmed")
+            device._cfm_periodic_sync_success_count += 1
         except Exception as err:  # noqa: BLE001 - periodic fallback must survive
             device._cfm_periodic_sync_last_error = f"{type(err).__name__}: {err}"
             _LOGGER.exception(
